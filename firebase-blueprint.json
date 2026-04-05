@@ -1,0 +1,80 @@
+{
+  "entities": {
+    "AbsenceNotification": {
+      "title": "Absence Notification",
+      "description": "A record of an upcoming absence submitted by a member.",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "description": "Full name of the member (optional)" },
+        "voiceSection": { "type": "string", "enum": ["Soprano", "Alto", "Tenor", "Bass"], "description": "Voice or section of the member (optional)" },
+        "email": { "type": "string", "format": "email", "description": "Email address of the member" },
+        "dateOfAbsence": { "type": "string", "format": "date", "description": "Date of the absence" },
+        "eventToMiss": { "type": "string", "description": "Event or activity to be missed (e.g., Mass Service, Rehearsal, Performance, or custom)" },
+        "reasonForAbsence": { "type": "string", "description": "Reason for the absence (e.g., Monthly Leave Credit, Personal Emergency, or custom)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "When the notification was submitted" },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"], "description": "Current status of the notification" }
+      },
+      "required": ["email", "dateOfAbsence", "eventToMiss", "reasonForAbsence", "createdAt", "status"]
+    },
+    "SpeakUpSubmission": {
+      "title": "Speak-Up Submission",
+      "description": "A feedback, suggestion, concern, or complaint from a member.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Name of the member (optional)" },
+        "voicePart": { "type": "string", "description": "Voice part or section (optional)" },
+        "submissionType": { "type": "string", "enum": ["Feedback", "Suggestion", "Concern", "Complaint"], "description": "Type of submission" },
+        "message": { "type": "string", "description": "The detailed message" },
+        "urgency": { "type": "string", "enum": ["Not urgent", "Needs attention soon", "Urgent"], "description": "Urgency level" },
+        "wantsResponse": { "type": "string", "enum": ["Yes, please contact me", "No, just sharing"], "description": "Whether the user wants a response" },
+        "contactDetails": { "type": "string", "description": "How to reach the user (if response requested)" },
+        "feeling": { "type": "string", "enum": ["Good", "Neutral", "Concerned", "Frustrated"], "description": "How the user is feeling lately" },
+        "submittedAt": { "type": "string", "format": "date-time", "description": "When the submission was made" }
+      },
+      "required": ["submissionType", "message", "submittedAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "User account information and roles.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email", "description": "User email" },
+        "role": { "type": "string", "enum": ["admin", "user"], "description": "User role" }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "LogisticsEntry": {
+      "title": "Logistics Entry",
+      "description": "A record of a logistics item submission.",
+      "type": "object",
+      "properties": {
+        "itemName": { "type": "string", "description": "Name of the logistics item" },
+        "serialNumber": { "type": "string", "description": "Serial number of the item (optional)" },
+        "quantity": { "type": "number", "description": "Quantity of the item" },
+        "isDamaged": { "type": "boolean", "description": "Whether the item is damaged" },
+        "itemDescription": { "type": "string", "description": "Detailed description of the item (optional)" },
+        "submittedAt": { "type": "string", "format": "date-time", "description": "When the entry was submitted" }
+      },
+      "required": ["itemName", "quantity", "isDamaged", "submittedAt"]
+    }
+  },
+  "firestore": {
+    "/notifications/{notificationId}": {
+      "schema": "AbsenceNotification",
+      "description": "Collection of all absence notifications."
+    },
+    "/speak_up_submissions/{submissionId}": {
+      "schema": "SpeakUpSubmission",
+      "description": "Collection of all feedback and concerns."
+    },
+    "/logistics_entries/{entryId}": {
+      "schema": "LogisticsEntry",
+      "description": "Collection of all logistics items."
+    },
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profiles and roles."
+    }
+  }
+}

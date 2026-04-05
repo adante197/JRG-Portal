@@ -1,0 +1,5 @@
+{
+  "name": "Attendance Notification Tracker",
+  "description": "A simple application to submit absence notifications and manage attendance records for organizations.",
+  "requestFramePermissions": []
+}

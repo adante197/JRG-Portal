@@ -1,0 +1,184 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: notifications
+    // Document ID: uuid
+    // Fields:
+    //   - fullName: string (optional, 0-100 chars) - Full name
+    //   - voiceSection: string (optional, enum: Soprano, Alto, Tenor, Bass) - Voice/Section
+    //   - email: string (required, email format) - Email address
+    //   - dateOfAbsence: string (required, ISO date) - Date of absence
+    //   - eventToMiss: string (required, 1-200 chars) - Event/Activity to be missed
+    //   - reasonForAbsence: string (required, 1-1000 chars) - Reason for absence
+    //   - createdAt: timestamp (required) - When submitted
+    //   - status: string (required, enum: Pending, Approved, Rejected) - Status
+    //
+    // Collection: speak_up_submissions
+    // Document ID: uuid
+    // Fields:
+    //   - name: string (optional)
+    //   - voicePart: string (optional)
+    //   - submissionType: string (required, enum: Feedback, Suggestion, Concern, Complaint)
+    //   - message: string (required, 1-5000 chars)
+    //   - urgency: string (optional, enum: Not urgent, Needs attention soon, Urgent)
+    //   - wantsResponse: string (optional, enum: Yes, please contact me, No, just sharing)
+    //   - contactDetails: string (optional)
+    //   - feeling: string (optional, enum: Good, Neutral, Concerned, Frustrated)
+    //   - submittedAt: timestamp (required)
+    //
+    // Collection: logistics_entries
+    // Document ID: uuid
+    // Fields:
+    //   - itemName: string (required, 1-100 chars)
+    //   - serialNumber: string (optional, 0-100 chars)
+    //   - quantity: number (required, positive)
+    //   - isDamaged: boolean (required)
+    //   - itemDescription: string (optional, 0-1000 chars)
+    //   - submittedAt: timestamp (required)
+    //
+    // Collection: users
+    // Document ID: auth.uid
+    // Fields:
+    //   - uid: string (required) - Firebase Auth UID
+    //   - email: string (required, email format) - User email
+    //   - role: string (required, enum: admin, user) - User role
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         (request.auth.token.email in ["Adante197@gmail.com", "takashiadante101472062@gmail.com"] && request.auth.token.email_verified == true));
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidNotification(data) {
+      let requiredFields = ['fullName', 'voiceSection', 'email', 'dateOfAbsence', 'eventToMiss', 'reasonForAbsence', 'createdAt', 'status'];
+      let allFields = ['fullName', 'voiceSection', 'email', 'dateOfAbsence', 'eventToMiss', 'reasonForAbsence', 'createdAt', 'status'];
+      
+      return hasRequiredFields(requiredFields) &&
+             hasOnlyAllowedFields(allFields) &&
+             data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 100 &&
+             data.voiceSection in ['Soprano', 'Alto', 'Tenor', 'Bass'] &&
+             isValidEmail(data.email) &&
+             data.dateOfAbsence is string &&
+             data.eventToMiss is string && data.eventToMiss.size() > 0 && data.eventToMiss.size() <= 200 &&
+             data.reasonForAbsence is string && data.reasonForAbsence.size() > 0 && data.reasonForAbsence.size() <= 1000 &&
+             data.createdAt is timestamp &&
+             data.status in ['Pending', 'Approved', 'Rejected'];
+    }
+
+    function isValidSpeakUpSubmission(data) {
+      let requiredFields = ['submissionType', 'message', 'submittedAt'];
+      let allFields = ['name', 'voicePart', 'submissionType', 'message', 'urgency', 'wantsResponse', 'contactDetails', 'feeling', 'submittedAt'];
+      
+      return hasRequiredFields(requiredFields) &&
+             hasOnlyAllowedFields(allFields) &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 100)) &&
+             (!('voicePart' in data) || (data.voicePart is string && data.voicePart.size() <= 100)) &&
+             data.submissionType in ['Feedback', 'Suggestion', 'Concern', 'Complaint'] &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 5000 &&
+             (!('urgency' in data) || (data.urgency in ['Not urgent', 'Needs attention soon', 'Urgent'])) &&
+             (!('wantsResponse' in data) || (data.wantsResponse in ['Yes, please contact me', 'No, just sharing'])) &&
+             (!('contactDetails' in data) || (data.contactDetails is string && data.contactDetails.size() <= 500)) &&
+             (!('feeling' in data) || (data.feeling in ['Good', 'Neutral', 'Concerned', 'Frustrated'])) &&
+             data.submittedAt is timestamp;
+    }
+
+    function isValidLogisticsEntry(data) {
+      let requiredFields = ['itemName', 'quantity', 'isDamaged', 'submittedAt'];
+      let allFields = ['itemName', 'serialNumber', 'quantity', 'isDamaged', 'itemDescription', 'submittedAt'];
+      
+      return hasRequiredFields(requiredFields) &&
+             hasOnlyAllowedFields(allFields) &&
+             data.itemName is string && data.itemName.size() > 0 && data.itemName.size() <= 100 &&
+             (!('serialNumber' in data) || (data.serialNumber is string && data.serialNumber.size() <= 100)) &&
+             data.quantity is number && data.quantity > 0 &&
+             data.isDamaged is bool &&
+             (!('itemDescription' in data) || (data.itemDescription is string && data.itemDescription.size() <= 1000)) &&
+             data.submittedAt is timestamp;
+    }
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'email', 'role']) &&
+             hasOnlyAllowedFields(['uid', 'email', 'role']) &&
+             data.uid == request.auth.uid &&
+             isValidEmail(data.email) &&
+             data.role in ['admin', 'user'];
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /notifications/{notificationId} {
+      // Anyone can submit a notification
+      allow create: if isValidNotification(request.resource.data) && 
+                      request.resource.data.status == 'Pending' &&
+                      request.resource.data.createdAt == request.time;
+      
+      // Allow read/update for anyone to support the "universal login" without Anonymous Auth enabled.
+      // WARNING: This makes the data publicly accessible. For production, enable Anonymous Auth 
+      // in the Firebase Console and restrict this to 'isAdmin()'.
+      allow read, update, delete: if true;
+    }
+
+    match /speak_up_submissions/{submissionId} {
+      allow create: if isValidSpeakUpSubmission(request.resource.data) &&
+                      request.resource.data.submittedAt == request.time;
+      // Allow read/delete for anyone to support the "universal login" without real authentication.
+      // WARNING: This makes the data publicly accessible.
+      allow read, delete: if true;
+    }
+
+    match /logistics_entries/{entryId} {
+      allow create: if isValidLogisticsEntry(request.resource.data) &&
+                      request.resource.data.submittedAt == request.time;
+      // Allow read/delete for anyone to support the "universal login" without real authentication.
+      // WARNING: This makes the data publicly accessible.
+      allow read, delete: if true;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == 'user';
+      allow update: if (isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role) || isAdmin();
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}

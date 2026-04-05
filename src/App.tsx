@@ -1,0 +1,33 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import Layout from './components/Layout';
+import Home from './pages/Home';
+import Submit from './pages/Submit';
+import Admin from './pages/Admin';
+import SpeakUp from './pages/SpeakUp';
+import Logistics from './pages/Logistics';
+import Onboarding from './components/Onboarding';
+
+export default function App() {
+  return (
+    <Router>
+      <Onboarding />
+      <Layout>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/submit" element={<Submit />} />
+          <Route path="/speak-up" element={<SpeakUp />} />
+          <Route path="/logistics" element={<Logistics />} />
+          <Route path="/admin" element={<Admin />} />
+        </Routes>
+      </Layout>
+    </Router>
+  );
+}
+
+
+
