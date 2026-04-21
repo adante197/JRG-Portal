@@ -3,11 +3,13 @@ export interface AbsenceNotification {
   fullName: string;
   voiceSection: 'Soprano' | 'Alto' | 'Tenor' | 'Bass';
   dateOfAbsence: string; // ISO 8601
-  eventToMiss: 'Monthly Leave Credit' | 'Personal Emergency' | 'Health/Medical Reason' | 'Family Concern' | 'Work Conflict' | 'School Conflict' | 'Others';
-  reasonForAbsence?: string;
+  eventToMiss: string;
+  reasonForAbsence: string;
   email: string;
   createdAt: string; // ISO 8601
   status: 'Pending' | 'Approved' | 'Rejected';
+  adminRemarks?: string;
+  reminderSent?: boolean;
 }
 
 export interface SpeakUpSubmission {
@@ -31,4 +33,53 @@ export interface LogisticsEntry {
   isDamaged: boolean;
   itemDescription?: string;
   submittedAt: string; // ISO 8601
+}
+
+export interface AuditLog {
+  id: string;
+  adminEmail: string;
+  adminUid: string;
+  action: string;
+  targetId?: string;
+  targetCollection?: string;
+  timestamp: string; // ISO 8601
+  details?: any;
+}
+
+export interface AssignmentRow {
+  person: string;
+  item: string;
+}
+
+export interface AssignmentPanel {
+  id: string;
+  venue: string;
+  callTime: string;
+  moveOutTime: string;
+  date: string;
+  pickup: string;
+  goingTo: AssignmentRow[];
+  goingBack: AssignmentRow[];
+  updatedAt: any; // Firestore Timestamp
+}
+
+export interface Announcement {
+  id: string;
+  enabled: boolean;
+  message: string;
+  priority: 'info' | 'warning' | 'critical';
+  size: 'small' | 'medium' | 'large';
+  startDate?: string; // ISO 8601
+  endDate?: string; // ISO 8601
+  updatedAt: any; // Firestore Timestamp
+}
+
+export interface Member {
+  id: string;
+  fullName: string;
+  email: string;
+  voiceGroup: 'Soprano' | 'Alto' | 'Tenor' | 'Bass';
+  role: 'Trainee' | 'Regular';
+  leaveCredits: number;
+  lastCreditUpdate?: any; // Firestore Timestamp
 }

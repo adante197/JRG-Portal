@@ -10,6 +10,8 @@ import Submit from './pages/Submit';
 import Admin from './pages/Admin';
 import SpeakUp from './pages/SpeakUp';
 import Logistics from './pages/Logistics';
+import Directory from './pages/Directory';
+import Members from './pages/Members';
 import Onboarding from './components/Onboarding';
 
 export default function App() {
@@ -22,6 +24,8 @@ export default function App() {
           <Route path="/submit" element={<Submit />} />
           <Route path="/speak-up" element={<SpeakUp />} />
           <Route path="/logistics" element={<Logistics />} />
+          <Route path="/directory" element={<Directory />} />
+          <Route path="/members" element={<Members />} />
           <Route path="/admin" element={<Admin />} />
         </Routes>
       </Layout>

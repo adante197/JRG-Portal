@@ -1,4 +1,5 @@
-import { useForm } from 'react-hook-form';
+import { useState, useEffect } from 'react';
+import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { motion } from 'motion/react';
@@ -7,6 +8,7 @@ import { Calendar, Mail, User, FileText, Send, ArrowLeft } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { submitNotification } from '../lib/firebase';
 import { Timestamp } from 'firebase/firestore';
+import DatePicker from '../components/DatePicker';
 
 const formSchema = z.object({
   fullName: z.string().min(1, 'Full name is required'),
@@ -14,7 +16,7 @@ const formSchema = z.object({
     message: 'Voice/Section is required',
   }),
   dateOfAbsence: z.string().min(1, 'Date of absence is required'),
-  eventToMiss: z.enum(['Mass Service', 'Rehearsal', 'Performance', 'Other'], {
+  eventToMiss: z.enum(['Mass Service', 'Rehearsal', 'Performance', 'Music Class', 'Other'], {
     message: 'Event/Activity is required',
   }),
   otherEvent: z.string().optional(),
@@ -24,8 +26,7 @@ const formSchema = z.object({
     'Health/Medical Reason',
     'Family Concern',
     'Work Conflict',
-    'School Conflict',
-    'Others'
+    'School Conflict'
   ], {
     message: 'Reason for absence is required',
   }),
@@ -39,24 +40,20 @@ const formSchema = z.object({
 }, {
   message: "Please specify the event/activity",
   path: ["otherEvent"],
-}).refine((data) => {
-  if (data.reasonForAbsence === 'Others' && (!data.otherReason || data.otherReason.trim() === '')) {
-    return false;
-  }
-  return true;
-}, {
-  message: "Please specify the reason",
-  path: ["otherReason"],
 });
 
 type FormData = z.infer<typeof formSchema>;
 
 export default function Submit() {
+  const [leaveCredits, setLeaveCredits] = useState<number | null>(null);
+  const [isFetchingCredits, setIsFetchingCredits] = useState(false);
+
   const {
     register,
     handleSubmit,
     reset,
     watch,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<FormData>({
     resolver: zodResolver(formSchema),
@@ -65,6 +62,36 @@ export default function Submit() {
       reasonForAbsence: 'Monthly Leave Credit',
     },
   });
+
+  const email = watch('email');
+
+  useEffect(() => {
+    const fetchCredits = async () => {
+      if (!email || !z.string().email().safeParse(email).success) {
+        setLeaveCredits(null);
+        return;
+      }
+
+      setIsFetchingCredits(true);
+      try {
+        const response = await fetch(`/api/members/me?email=${encodeURIComponent(email)}`);
+        if (response.ok) {
+          const data = await response.json();
+          setLeaveCredits(data.leaveCredits);
+        } else {
+          setLeaveCredits(null);
+        }
+      } catch (error) {
+        console.error('Error fetching credits:', error);
+        setLeaveCredits(null);
+      } finally {
+        setIsFetchingCredits(false);
+      }
+    };
+
+    const timer = setTimeout(fetchCredits, 500);
+    return () => clearTimeout(timer);
+  }, [email]);
 
   const selectedEvent = watch('eventToMiss');
   const selectedReason = watch('reasonForAbsence');
@@ -78,34 +105,35 @@ export default function Submit() {
         email: data.email,
         dateOfAbsence: data.dateOfAbsence,
         eventToMiss: data.eventToMiss === 'Other' ? data.otherEvent : data.eventToMiss,
-        reasonForAbsence: data.reasonForAbsence === 'Others' ? data.otherReason : data.reasonForAbsence,
+        reasonForAbsence: data.reasonForAbsence,
         createdAt: new Date(),
         status: 'Pending'
       };
 
-      await submitNotification(submissionData);
-
-      // Send email notification
-      try {
-        await fetch('/api/notify-admin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            type: 'absence',
-            data: submissionData
-          }),
-        });
-      } catch (emailError) {
-        console.error('Failed to send email notification:', emailError);
+      const result = await submitNotification(submissionData);
+      
+      if (result?.queued) {
+        toast.info('Offline: Notification saved locally and will sync when connection returns.');
+      } else {
+        toast.success('Notification submitted successfully!');
       }
       
-      toast.success('Notification submitted successfully!');
+      // Update local credits
+      if (leaveCredits !== null) {
+        setLeaveCredits(leaveCredits - 1);
+      }
+      
       reset();
     } catch (error: any) {
       console.error('Submission error:', error);
-      toast.error('Failed to submit notification. Please check your connection.');
+      let errorMessage = 'Failed to submit notification. Please check your connection.';
+      try {
+        const parsed = JSON.parse(error.message);
+        errorMessage = parsed.error || errorMessage;
+      } catch (e) {
+        errorMessage = error.message || errorMessage;
+      }
+      toast.error(errorMessage);
     }
   };
 
@@ -122,7 +150,14 @@ export default function Submit() {
 
       <div className="space-y-2">
         <h1 className="text-4xl font-bold tracking-tight text-zinc-900">Absence Notification</h1>
-        <p className="text-zinc-500 font-medium">Fill in the details below to report an upcoming absence.</p>
+        <div className="flex flex-col gap-1">
+          <p className="text-zinc-500 font-medium">Fill in the details below to report an upcoming absence.</p>
+          {email && z.string().email().safeParse(email).success && (
+            <p className="text-primary font-bold text-sm">
+              Leave Credits Remaining: {isFetchingCredits ? '...' : (leaveCredits !== null ? leaveCredits : 'Not found')}
+            </p>
+          )}
+        </div>
       </div>
 
       <motion.div
@@ -186,18 +221,18 @@ export default function Submit() {
           <div className="space-y-6">
             <h2 className="text-xl font-bold text-primary border-b border-zinc-100 pb-2">ABSENCE DETAILS</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="space-y-2">
-                <label className="text-sm font-bold text-zinc-700 flex items-center gap-2 uppercase tracking-wider text-[10px]">
-                  <Calendar className="w-4 h-4 text-primary" />
-                  Date of Absence (Required)
-                </label>
-                <input
-                  {...register('dateOfAbsence')}
-                  type="date"
-                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all text-zinc-900 font-medium"
-                />
-                {errors.dateOfAbsence && <p className="text-xs font-bold text-red-500">{errors.dateOfAbsence.message}</p>}
-              </div>
+              <Controller
+                control={control}
+                name="dateOfAbsence"
+                render={({ field }) => (
+                  <DatePicker
+                    label="Date of Absence (Required)"
+                    value={field.value}
+                    onChange={field.onChange}
+                    error={errors.dateOfAbsence?.message}
+                  />
+                )}
+              />
 
               <div className="space-y-2">
                 <label className="text-sm font-bold text-zinc-700 flex items-center gap-2 uppercase tracking-wider text-[10px]">
@@ -211,6 +246,7 @@ export default function Submit() {
                   <option value="Mass Service">Mass Service</option>
                   <option value="Rehearsal">Rehearsal</option>
                   <option value="Performance">Performance</option>
+                  <option value="Music Class">Music Class</option>
                   <option value="Other">Other</option>
                 </select>
                 {errors.eventToMiss && <p className="text-xs font-bold text-red-500">{errors.eventToMiss.message}</p>}
@@ -251,30 +287,9 @@ export default function Submit() {
                 <option value="Family Concern">Family Concern</option>
                 <option value="Work Conflict">Work Conflict</option>
                 <option value="School Conflict">School Conflict</option>
-                <option value="Others">Others</option>
               </select>
               {errors.reasonForAbsence && <p className="text-xs font-bold text-red-500">{errors.reasonForAbsence.message}</p>}
             </div>
-
-            {selectedReason === 'Others' && (
-              <motion.div 
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                className="space-y-2"
-              >
-                <label className="text-sm font-bold text-zinc-700 flex items-center gap-2 uppercase tracking-wider text-[10px]">
-                  <FileText className="w-4 h-4 text-primary" />
-                  Specify Reason (Required)
-                </label>
-                <textarea
-                  {...register('otherReason')}
-                  rows={4}
-                  className="w-full px-4 py-3 bg-zinc-50 border border-zinc-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all resize-none font-medium"
-                  placeholder="Please provide more details about your absence..."
-                />
-                {errors.otherReason && <p className="text-xs font-bold text-red-500">{errors.otherReason.message}</p>}
-              </motion.div>
-            )}
           </div>
 
           <button

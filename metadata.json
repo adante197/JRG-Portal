@@ -1,5 +1,6 @@
 {
-  "name": "Attendance Notification Tracker",
+  "name": "JRGVC Portal",
   "description": "A simple application to submit absence notifications and manage attendance records for organizations.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": []
 }

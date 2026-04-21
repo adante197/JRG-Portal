@@ -12,7 +12,7 @@ service cloud.firestore {
     //   - voiceSection: string (optional, enum: Soprano, Alto, Tenor, Bass) - Voice/Section
     //   - email: string (required, email format) - Email address
     //   - dateOfAbsence: string (required, ISO date) - Date of absence
-    //   - eventToMiss: string (required, 1-200 chars) - Event/Activity to be missed
+    //   - eventToMiss: string (required, enum: Mass Service, Rehearsal, Performance, Music Class, Other) - Event/Activity to be missed
     //   - reasonForAbsence: string (required, 1-1000 chars) - Reason for absence
     //   - createdAt: timestamp (required) - When submitted
     //   - status: string (required, enum: Pending, Approved, Rejected) - Status
@@ -47,6 +47,17 @@ service cloud.firestore {
     //   - email: string (required, email format) - User email
     //   - role: string (required, enum: admin, user) - User role
     //
+    // Collection: audit_logs
+    // Document ID: uuid
+    // Fields:
+    //   - adminEmail: string (required, email format)
+    //   - adminUid: string (required)
+    //   - action: string (required, 1-500 chars)
+    //   - targetId: string (optional)
+    //   - targetCollection: string (optional)
+    //   - timestamp: timestamp (required)
+    //   - details: map (optional)
+    //
     // ===============================================================
 
     // ===============================================================
@@ -63,7 +74,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated() && 
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+        ((exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
          (request.auth.token.email in ["Adante197@gmail.com", "takashiadante101472062@gmail.com"] && request.auth.token.email_verified == true));
     }
 
@@ -85,7 +97,7 @@ service cloud.firestore {
 
     function isValidNotification(data) {
       let requiredFields = ['fullName', 'voiceSection', 'email', 'dateOfAbsence', 'eventToMiss', 'reasonForAbsence', 'createdAt', 'status'];
-      let allFields = ['fullName', 'voiceSection', 'email', 'dateOfAbsence', 'eventToMiss', 'reasonForAbsence', 'createdAt', 'status'];
+      let allFields = ['fullName', 'voiceSection', 'email', 'dateOfAbsence', 'eventToMiss', 'reasonForAbsence', 'createdAt', 'status', 'adminRemarks', 'reminderSent'];
       
       return hasRequiredFields(requiredFields) &&
              hasOnlyAllowedFields(allFields) &&
@@ -96,7 +108,9 @@ service cloud.firestore {
              data.eventToMiss is string && data.eventToMiss.size() > 0 && data.eventToMiss.size() <= 200 &&
              data.reasonForAbsence is string && data.reasonForAbsence.size() > 0 && data.reasonForAbsence.size() <= 1000 &&
              data.createdAt is timestamp &&
-             data.status in ['Pending', 'Approved', 'Rejected'];
+             data.status in ['Pending', 'Approved', 'Rejected'] &&
+             (!('adminRemarks' in data) || (data.adminRemarks is string && data.adminRemarks.size() <= 2000)) &&
+             (!('reminderSent' in data) || (data.reminderSent is bool));
     }
 
     function isValidSpeakUpSubmission(data) {
@@ -138,15 +152,61 @@ service cloud.firestore {
              data.role in ['admin', 'user'];
     }
 
+    function isValidAuditLog(data) {
+      let requiredFields = ['adminEmail', 'adminUid', 'action', 'timestamp'];
+      let allFields = ['adminEmail', 'adminUid', 'action', 'targetId', 'targetCollection', 'timestamp', 'details'];
+      
+      return hasRequiredFields(requiredFields) &&
+             hasOnlyAllowedFields(allFields) &&
+             isValidEmail(data.adminEmail) &&
+             data.adminUid is string &&
+             data.action is string && data.action.size() > 0 && data.action.size() <= 500 &&
+             (!('targetId' in data) || (data.targetId is string)) &&
+             (!('targetCollection' in data) || (data.targetCollection is string)) &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidAssignmentPanel(data) {
+      let allFields = ['id', 'venue', 'callTime', 'moveOutTime', 'date', 'pickup', 'goingTo', 'goingBack', 'updatedAt'];
+      return hasOnlyAllowedFields(allFields) &&
+             (!('venue' in data) || data.venue is string) &&
+             (!('callTime' in data) || data.callTime is string) &&
+             (!('moveOutTime' in data) || data.moveOutTime is string) &&
+             (!('date' in data) || data.date is string) &&
+             (!('pickup' in data) || data.pickup is string) &&
+             (!('goingTo' in data) || data.goingTo is list) &&
+             (!('goingBack' in data) || data.goingBack is list) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidAnnouncement(data) {
+      let allFields = ['id', 'enabled', 'message', 'priority', 'size', 'startDate', 'endDate', 'updatedAt'];
+      return hasOnlyAllowedFields(allFields) &&
+             data.enabled is bool &&
+             data.message is string && data.message.size() > 0 && data.message.size() <= 2000 &&
+             data.priority in ['info', 'warning', 'critical'] &&
+             data.size in ['small', 'medium', 'large'] &&
+             (!('startDate' in data) || data.startDate is string) &&
+             (!('endDate' in data) || data.endDate is string) &&
+             data.updatedAt is timestamp;
+    }
+
     // ===============================================================
     // Match Rules
     // ===============================================================
+
+    match /members/{memberId} {
+      // Allow read for everyone to check their credits
+      allow read: if true;
+      // Writes are handled by the server using Admin SDK, so we deny client writes for security
+      allow write: if false;
+    }
 
     match /notifications/{notificationId} {
       // Anyone can submit a notification
       allow create: if isValidNotification(request.resource.data) && 
                       request.resource.data.status == 'Pending' &&
-                      request.resource.data.createdAt == request.time;
+                      request.resource.data.createdAt <= request.time;
       
       // Allow read/update for anyone to support the "universal login" without Anonymous Auth enabled.
       // WARNING: This makes the data publicly accessible. For production, enable Anonymous Auth 
@@ -156,7 +216,7 @@ service cloud.firestore {
 
     match /speak_up_submissions/{submissionId} {
       allow create: if isValidSpeakUpSubmission(request.resource.data) &&
-                      request.resource.data.submittedAt == request.time;
+                      request.resource.data.submittedAt <= request.time;
       // Allow read/delete for anyone to support the "universal login" without real authentication.
       // WARNING: This makes the data publicly accessible.
       allow read, delete: if true;
@@ -164,7 +224,7 @@ service cloud.firestore {
 
     match /logistics_entries/{entryId} {
       allow create: if isValidLogisticsEntry(request.resource.data) &&
-                      request.resource.data.submittedAt == request.time;
+                      request.resource.data.submittedAt <= request.time;
       // Allow read/delete for anyone to support the "universal login" without real authentication.
       // WARNING: This makes the data publicly accessible.
       allow read, delete: if true;
@@ -174,6 +234,37 @@ service cloud.firestore {
       allow read: if isOwner(userId) || isAdmin();
       allow create: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == 'user';
       allow update: if (isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role) || isAdmin();
+    }
+
+    match /audit_logs/{logId} {
+      allow create: if isValidAuditLog(request.resource.data) &&
+                      request.resource.data.timestamp <= request.time;
+      // Allow read for anyone to support the "universal login" without real authentication.
+      // WARNING: This makes the audit logs publicly accessible.
+      allow read: if true;
+    }
+
+    match /officers/{officerId} {
+      // Anyone can read the directory
+      allow read: if true;
+      // Allow write for authenticated users to support the "universal login" (Anonymous Auth).
+      allow write: if isAuthenticated();
+    }
+
+    match /assignments/{assignmentId} {
+      // Anyone can read the assignment panel
+      allow read: if true;
+      // Allow write for anyone to support the "Universal Login" fallback (Local Session)
+      // when Anonymous Auth is not enabled in the Firebase Console.
+      // WARNING: This makes the assignment panel publicly editable.
+      allow write: if isValidAssignmentPanel(request.resource.data);
+    }
+
+    match /announcements/{announcementId} {
+      // Anyone can read the announcement
+      allow read: if true;
+      // Only admins should write, but we allow it for the universal login fallback
+      allow write: if isValidAnnouncement(request.resource.data);
     }
 
     // Default deny

@@ -1,5 +1,8 @@
 import { ReactNode } from 'react';
 import Navbar from './Navbar';
+import AnnouncementBanner from './AnnouncementBanner';
+import AnnouncementPopup from './AnnouncementPopup';
+import ConnectivityManager from './ConnectivityManager';
 import { Toaster } from 'sonner';
 
 interface LayoutProps {
@@ -22,6 +25,9 @@ export default function Layout({ children }: LayoutProps) {
       />
       
       <Navbar />
+      <AnnouncementBanner />
+      <AnnouncementPopup />
+      <ConnectivityManager />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 relative z-10">
         {children}
       </main>

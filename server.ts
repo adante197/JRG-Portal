@@ -4,17 +4,101 @@ import path from "path";
 import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
+import { initializeApp as initializeAdminApp, getApps as getAdminApps, applicationDefault } from "firebase-admin/app";
+import { getFirestore as getAdminFirestore, FieldValue } from "firebase-admin/firestore";
+import { initializeApp } from "firebase/app";
+import { getFirestore, collection, doc, getDoc, getDocs, addDoc, updateDoc, deleteDoc, query, where, limit, writeBatch, Timestamp, serverTimestamp } from "firebase/firestore";
+import fs from "fs";
 
 dotenv.config();
 
+// Initialize Firebase
+let db: any;
+let adminDb: any;
+try {
+  const firebaseConfig = JSON.parse(fs.readFileSync("./firebase-applet-config.json", "utf8"));
+  console.log("[Firebase] Initializing with Project ID:", firebaseConfig.projectId);
+  
+  // Initialize Admin
+  const adminApp = (getAdminApps().length === 0) ? initializeAdminApp({
+    credential: applicationDefault(),
+    projectId: firebaseConfig.projectId
+  }) : getAdminApps()[0];
+
+  adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+  console.log("[Firebase] Admin Firestore initialized.");
+
+  // Use client-side SDK for Firestore for public routes if needed
+  const app = initializeApp(firebaseConfig);
+  db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  console.log("[Firebase] Firestore initialized successfully.");
+} catch (error: any) {
+  console.error("Firebase Initialization Error:", error.message);
+}
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Helper to get date/time in PH timezone
+const getPhTime = (date: Date = new Date()) => {
+  return new Date(date.toLocaleString("en-US", { timeZone: "Asia/Manila" }));
+};
+
+const formatPhDateTime = (date: Date | string | number = new Date()) => {
+  return new Date(date).toLocaleString('en-PH', {
+    timeZone: 'Asia/Manila',
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  });
+};
+
+const getPhDateString = (offsetDays = 0) => {
+  const date = new Date();
+  if (offsetDays !== 0) {
+    date.setDate(date.getDate() + offsetDays);
+  }
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+};
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
   app.use(express.json());
+
+  // Firestore connection check API
+  app.get("/api/check-firestore", async (req, res) => {
+    const envProjectId = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCP_PROJECT;
+    let configProjectId = "unknown";
+    try {
+      const firebaseConfig = JSON.parse(fs.readFileSync("./firebase-applet-config.json", "utf8"));
+      configProjectId = firebaseConfig.projectId;
+      const testSnap = await getDocs(query(collection(db, 'notifications'), limit(1)));
+      const membersSnap = await getDocs(query(collection(db, 'members'), limit(1)));
+      res.json({ 
+        status: "ok", 
+        dbInitialized: db != null,
+        configProjectId: configProjectId,
+        envProjectId: envProjectId,
+        activeProjectId: configProjectId,
+        databaseId: firebaseConfig.firestoreDatabaseId || "(default)",
+        notificationsFound: testSnap.size,
+        membersFound: membersSnap.size
+      });
+    } catch (error: any) {
+      res.status(500).json({ 
+        status: "error", 
+        message: error.message,
+        projectId: configProjectId,
+        envProjectId: envProjectId
+      });
+    }
+  });
 
   // Email transporter setup
   const smtpConfigured = process.env.SMTP_USER && process.env.SMTP_PASS;
@@ -51,6 +135,624 @@ async function startServer() {
     }
   });
 
+  async function sendAbsenceReminders() {
+    console.log("[Reminders] Checking for upcoming absences...");
+    
+    if (!db) {
+      console.error("[Reminders] Error: Firestore database is not initialized. Skipping reminder task.");
+      return;
+    }
+
+    try {
+      // Calculate tomorrow's date in YYYY-MM-DD format based on PH time
+      const tomorrowStr = getPhDateString(1);
+      
+      console.log(`[Reminders] Checking PH Tomorrow: ${tomorrowStr}`);
+
+      // Query for all notifications and filter in memory to avoid index requirements
+      // and rule out query-specific permission issues (like 'where' requiring indexes)
+      const snapshot = await getDocs(collection(db, 'notifications'));
+      
+      const approvedAbsences = snapshot.docs.filter((doc: any) => {
+        const data = doc.data();
+        return data.dateOfAbsence === tomorrowStr && data.status === 'Approved';
+      });
+
+      if (approvedAbsences.length === 0) {
+        console.log("[Reminders] No approved absences found for tomorrow.");
+        return;
+      }
+
+      console.log(`[Reminders] Found ${approvedAbsences.length} approved absences for tomorrow.`);
+
+      for (const doc of approvedAbsences) {
+        const data = doc.data();
+        
+        // Skip if reminder already sent (extra safety)
+        if (data.reminderSent) continue;
+
+        try {
+          await transporter.sendMail({
+            from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+            to: data.email,
+            subject: `Reminder: Upcoming Absence Tomorrow`,
+            html: `
+              <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+                <h2 style="color: #1a1a1a;">Absence Reminder</h2>
+                <p>Hello <strong>${data.fullName}</strong>,</p>
+                <p>This is a friendly reminder that you have a registered absence for tomorrow, <strong>${data.dateOfAbsence}</strong>.</p>
+                
+                <div style="background: #f9f9f9; padding: 15px; border-radius: 8px; border-left: 4px solid #1a1a1a; margin: 20px 0;">
+                  <p style="margin: 0;"><strong>Event:</strong> ${data.eventToMiss}</p>
+                  <p style="margin: 5px 0 0 0;"><strong>Reason:</strong> ${data.reasonForAbsence || 'N/A'}</p>
+                </div>
+                
+                <p>If there are any changes to your plans, please inform the board as soon as possible.</p>
+                
+                <p>Thank you.</p>
+                <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+                <p style="font-size: 12px; color: #666;">This is an automated reminder from JRGVC Member Portal.</p>
+              </div>
+            `,
+          });
+
+          // Mark as sent
+          await updateDoc(doc.ref, { reminderSent: true });
+          console.log(`[Reminders] Sent reminder to ${data.email} for absence on ${data.dateOfAbsence}`);
+        } catch (mailError: any) {
+          console.error(`[Reminders] Failed to send reminder to ${data.email}:`, mailError.message);
+        }
+      }
+    } catch (error: any) {
+      console.error("[Reminders] Error in reminder task:", error.message);
+      if (error.message.includes("PERMISSION_DENIED")) {
+        console.error("[Reminders] Permission Denied Details:");
+        console.error("- Database ID:", db?.databaseId || "unknown");
+        console.error("- Project ID:", process.env.GOOGLE_CLOUD_PROJECT || "unknown");
+        console.error("- Tip: Ensure the service account has 'Cloud Datastore User' role.");
+      }
+    }
+  }
+
+  // Reminder Interval (Check every 12 hours)
+  setInterval(sendAbsenceReminders, 12 * 60 * 60 * 1000);
+  
+  // Initial Sync on Startup
+  setTimeout(sendAbsenceReminders, 10000);
+
+  // Leave Credit Automation & Initialization
+  async function initializeMembers() {
+    if (!adminDb) return;
+    try {
+      const snap = await adminDb.collection('members').limit(1).get();
+      if (snap.empty) {
+        console.log("[Members] Initializing member list using Admin SDK...");
+        const membersData = [
+          // SOPRANO
+          { fullName: "CABURAL, VIÑE APRIL ROSE", email: "vinieaprilrose@gmail.com", voiceGroup: "Soprano", role: "Regular" },
+          { fullName: "GACAD, THEA EUGENIA", email: "theaeugeniagacad@gmail.com", voiceGroup: "Soprano", role: "Trainee" },
+          { fullName: "HUGO, STEPHANIE", email: "stephaniehugo387@gmail.com", voiceGroup: "Soprano", role: "Regular" },
+          { fullName: "IGANO, JEANE AILANA", email: "msjeaneailana@gmail.com", voiceGroup: "Soprano", role: "Trainee" },
+          { fullName: "PACAÑA, MARY JOYCE", email: "maryjoycepacana@gmail.com", voiceGroup: "Soprano", role: "Regular" },
+          { fullName: "TECSON, DHANIELLA", email: "ella.tecson06@gmail.com", voiceGroup: "Soprano", role: "Regular" },
+          { fullName: "UNABIA, ANGELI GAYLE", email: "angeligayleunabia22@gmail.com", voiceGroup: "Soprano", role: "Trainee" },
+          // ALTO
+          { fullName: "ALIMOREN, REYMART", email: "alimoren11@gmail.com", voiceGroup: "Alto", role: "Regular" },
+          { fullName: "AMOLO, ARIEL", email: "arielaballeamolo@gmail.com", voiceGroup: "Alto", role: "Regular" },
+          { fullName: "BASMAYOR, LYRA", email: "lyrabasmayor20@gmail.com", voiceGroup: "Alto", role: "Trainee" },
+          { fullName: "BELDORO, LORRAINE MARIE", email: "lorrainemarie4@gmail.com", voiceGroup: "Alto", role: "Regular" },
+          { fullName: "CABO, CHRISTINE MARIE", email: "cabochristine049@gmail.com", voiceGroup: "Alto", role: "Trainee" },
+          { fullName: "ENDIOLA, KATRIEL GUINEVERE", email: "endiolakatrielguinevere@gmail.com", voiceGroup: "Alto", role: "Trainee" },
+          { fullName: "NACUA, LOURDES GWEN", email: "lourdesnacua@gmail.com", voiceGroup: "Alto", role: "Regular" },
+          { fullName: "PACRIS, KHRYZHY RUSELL", email: "khryzhy.rssll@gmail.com", voiceGroup: "Alto", role: "Trainee" },
+          // TENOR
+          { fullName: "ADANTE, TAKASHI", email: "ashadante186@gmail.com", voiceGroup: "Tenor", role: "Regular" },
+          { fullName: "CAVAN, VINCE EMANUELLE", email: "vincecavan61@gmail.com", voiceGroup: "Tenor", role: "Regular" },
+          { fullName: "FRANCISCO, FRANCIS VAL", email: "francisvalfrancisco@gmail.com", voiceGroup: "Tenor", role: "Trainee" },
+          { fullName: "MALTO, JHON ALREY", email: "jhonalreymalto@gmail.com", voiceGroup: "Tenor", role: "Regular" },
+          { fullName: "QUIZEO, JHONREY", email: "equizeo@gmail.com", voiceGroup: "Tenor", role: "Trainee" },
+          { fullName: "RALLOS, WILSON JR", email: "getwilsoons29@gmail.com", voiceGroup: "Tenor", role: "Regular" },
+          { fullName: "ROJAS, VINCE RAYMUND", email: "rojasvinceraymund@gmail.com", voiceGroup: "Tenor", role: "Trainee" },
+          { fullName: "TAMPUS, JOHN STEPHEN", email: "tampusstephen5@gmail.com", voiceGroup: "Tenor", role: "Trainee" },
+          { fullName: "TECSON, ROVIC", role: "Regular", email: "rovictecson@gmail.com", voiceGroup: "Tenor" },
+          // BASS
+          { fullName: "ABONALES, RONDOE", email: "rcabonales@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "ARMECIN, KIRBY IAN", email: "kirbyianarmecin@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "DECON, SCOTT MARL", email: "scottmarldecon@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "DIABELOS, JAY FORD", email: "hansonveco@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "GUTUAL, GILBERT", email: "gutual.gs@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "MALOLOY-ON, JACOB", email: "jacobmaloloyon@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "MALOLOY-ON, JEROME", email: "maloloyonjerome189@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "PALERMO, KAINE DERRICK", email: "palermoderrick@gmail.com", voiceGroup: "Bass", role: "Regular" },
+          { fullName: "RATA, MARK JOSEPH", email: "ratamarkjoseph.apple@gmail.com", voiceGroup: "Bass", role: "Trainee" }
+        ];
+
+        const batch = adminDb.batch();
+        membersData.forEach(m => {
+          const docRef = adminDb.collection('members').doc();
+          batch.set(docRef, {
+            ...m,
+            email: m.email.toLowerCase().trim(),
+            leaveCredits: 0,
+            lastCreditUpdate: FieldValue.serverTimestamp()
+          });
+        });
+        await batch.commit();
+        console.log("[Members] Initialization complete.");
+      }
+    } catch (error: any) {
+      console.error("[Members] Initialization Error:", error.message);
+    }
+  }
+
+  async function processMonthlyCredits() {
+    if (!adminDb) return;
+    try {
+      const phNow = getPhTime();
+      const membersSnap = await adminDb.collection('members').get();
+      const batch = adminDb.batch();
+      let count = 0;
+
+      for (const memberDoc of membersSnap.docs) {
+        const data = memberDoc.data();
+        const lastUpdate = data.lastCreditUpdate ? data.lastCreditUpdate.toDate() : new Date(0);
+        const lastPhUpdate = getPhTime(lastUpdate);
+        
+        const monthsDiff = (phNow.getFullYear() - lastPhUpdate.getFullYear()) * 12 + (phNow.getMonth() - lastPhUpdate.getMonth());
+
+        if (monthsDiff > 0) {
+          batch.update(memberDoc.ref, {
+            leaveCredits: (data.leaveCredits || 0) + monthsDiff,
+            lastCreditUpdate: FieldValue.serverTimestamp()
+          });
+          count++;
+        }
+      }
+
+      if (count > 0) {
+        await batch.commit();
+        console.log(`[Credits] Added monthly credits to ${count} members.`);
+      }
+    } catch (error: any) {
+      console.error("[Credits] Automation Error:", error.message);
+    }
+  }
+
+  // Run initialization and credit check
+  setTimeout(async () => {
+    await initializeMembers();
+    await processMonthlyCredits();
+  }, 5000);
+
+  // Check for monthly credits every 24 hours
+  setInterval(processMonthlyCredits, 24 * 60 * 60 * 1000);
+
+  // API to get current member balance
+  app.get("/api/members/me", async (req, res) => {
+    const { email } = req.query;
+    if (!email) return res.status(400).json({ error: "Email is required" });
+
+    try {
+      const emailStr = (email as string).toLowerCase().trim();
+      const snap = await adminDb.collection('members').where("email", "==", emailStr).get();
+      
+      if (snap.empty) {
+        return res.status(404).json({ error: "Member not found" });
+      }
+
+      const member = snap.docs[0].data();
+      res.json({ leaveCredits: member.leaveCredits });
+    } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for submitting absence notifications
+  app.post("/api/absences", async (req, res) => {
+    console.log("[API] Received absence submission");
+    const { data } = req.body;
+    if (!data) return res.status(400).json({ error: "Data is required" });
+
+    try {
+      const email = data.email.toLowerCase().trim();
+      const memberQuery = adminDb.collection('members').where("email", "==", email);
+      const memberSnap = await memberQuery.get();
+
+      if (memberSnap.empty) {
+        return res.status(404).json({ error: "You are not registered in the system member list." });
+      }
+
+      const memberDoc = memberSnap.docs[0];
+      const memberData = memberDoc.data();
+
+      if ((memberData.leaveCredits || 0) <= 0) {
+        return res.status(403).json({ error: "You have no remaining leave credits." });
+      }
+
+      // Deduct credit and add notification atomically using adminDb
+      const notificationData = {
+        ...data,
+        createdAt: FieldValue.serverTimestamp(),
+        status: 'Pending'
+      };
+
+      let newDocId = "";
+      await adminDb.runTransaction(async (transaction: any) => {
+        transaction.update(memberDoc.ref, {
+          leaveCredits: memberData.leaveCredits - 1
+        });
+        const newNotificationRef = adminDb.collection('notifications').doc();
+        newDocId = newNotificationRef.id;
+        transaction.set(newNotificationRef, notificationData);
+      });
+      
+      // Notify admin via email
+      const adminEmails = process.env.ADMIN_EMAIL || "";
+      const absenceEmails = process.env.ABSENCE_NOTIFICATION_EMAILS || "";
+      let recipientsList = Array.from(new Set([
+        ...adminEmails.split(',').map(e => e.trim()),
+        ...absenceEmails.split(',').map(e => e.trim())
+      ])).filter(e => e.length > 0);
+      let recipients = recipientsList.join(', ');
+
+      if (recipients && smtpConfigured) {
+        await transporter.sendMail({
+          from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+          to: recipients,
+          subject: `New Absence Notification: ${data.fullName}`,
+          html: `
+            <div style="font-family: sans-serif; padding: 20px; color: #333;">
+              <h2 style="color: #1a1a1a;">New Absence Notification</h2>
+              <p><strong>Name:</strong> ${data.fullName}</p>
+              <p><strong>Email:</strong> ${data.email}</p>
+              <p><strong>Voice/Section:</strong> ${data.voiceSection || 'N/A'}</p>
+              <p><strong>Date of Absence:</strong> ${data.dateOfAbsence}</p>
+              <p><strong>Event to Miss:</strong> ${data.eventToMiss}</p>
+              <p><strong>Reason:</strong> ${data.reasonForAbsence || 'N/A'}</p>
+              <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+              <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+            </div>
+          `,
+        });
+      }
+      
+      res.json({ success: true, id: newDocId });
+    } catch (error: any) {
+      console.error("Submission Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for updating absence status
+  // API route for bulk updating absence status - MUST BE BEFORE Parametric Routes
+  app.patch("/api/absences/bulk/status", async (req, res) => {
+    console.log("[API] Received bulk absence status update");
+    const { ids, status, adminRemarks } = req.body;
+    if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: "IDs array is required" });
+
+    try {
+      const results = await Promise.all(ids.map(async (id) => {
+        try {
+          const docRef = doc(db, 'notifications', id);
+          const docSnap = await getDoc(docRef);
+          
+          if (!docSnap.exists()) return { id, success: false, error: "Not found" };
+
+          const data = docSnap.data();
+          const updateData: any = { status };
+          if (adminRemarks !== undefined) {
+            updateData.adminRemarks = adminRemarks;
+          }
+
+          await updateDoc(docRef, updateData);
+          
+          // Notify user via email
+          if (data.email && smtpConfigured) {
+            const isApproved = status === "Approved";
+            const statusColor = isApproved ? "#2e7d32" : "#d32f2f";
+            const statusBg = isApproved ? "#e8f5e9" : "#ffebee";
+            
+            await transporter.sendMail({
+              from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+              to: data.email,
+              subject: `Absence Request ${isApproved ? "Approved" : "Denied"}`,
+              html: `
+                <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+                  <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+                  <p>Hello <strong>${data.fullName}</strong>,</p>
+                  <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${status.toLowerCase()}</strong>.</p>
+                  
+                  <div style="background: ${statusBg}; padding: 15px; border-radius: 8px; border-left: 4px solid ${statusColor}; margin: 20px 0;">
+                    <p style="margin: 0; color: ${statusColor}; font-weight: bold;">Status: ${status}</p>
+                    ${adminRemarks ? `<p style="margin: 10px 0 0 0; color: #555;"><strong>Remarks:</strong> ${adminRemarks}</p>` : ''}
+                  </div>
+                  
+                  <p>${isApproved ? "We have updated our records accordingly." : "If you have any questions, please contact the board."}</p>
+                  
+                  <p>Thank you.</p>
+                  <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+                  <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+                </div>
+              `,
+            });
+          }
+          return { id, success: true };
+        } catch (err: any) {
+          return { id, success: false, error: err.message };
+        }
+      }));
+      
+      res.json({ success: true, results });
+    } catch (error: any) {
+      console.error("Bulk Update Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for bulk deleting absence notifications - MUST BE BEFORE Parametric Routes
+  app.delete("/api/absences/bulk", async (req, res) => {
+    console.log("[API] Received bulk absence deletion");
+    const { ids } = req.body;
+    if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: "IDs array is required" });
+
+    try {
+      const batch = writeBatch(db);
+      ids.forEach(id => {
+        const docRef = doc(db, 'notifications', id);
+        batch.delete(docRef);
+      });
+      await batch.commit();
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Bulk Delete Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for updating single absence status - Parametric Route
+  app.patch("/api/absences/:id/status", async (req, res) => {
+    const { id } = req.params;
+    const { status, adminRemarks } = req.body;
+
+    try {
+      const docRef = doc(db, 'notifications', id);
+      const docSnap = await getDoc(docRef);
+      
+      if (!docSnap.exists()) {
+        return res.status(404).json({ error: "Notification not found" });
+      }
+
+      const data = docSnap.data();
+      const updateData: any = { status };
+      if (adminRemarks !== undefined) {
+        updateData.adminRemarks = adminRemarks;
+      }
+
+      await updateDoc(docRef, updateData);
+      
+      // Notify user via email
+      if (data.email && smtpConfigured) {
+        const isApproved = status === "Approved";
+        const statusColor = isApproved ? "#2e7d32" : "#d32f2f";
+        const statusBg = isApproved ? "#e8f5e9" : "#ffebee";
+        
+        await transporter.sendMail({
+          from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+          to: data.email,
+          subject: `Absence Request ${isApproved ? "Approved" : "Denied"}`,
+          html: `
+            <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+              <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+              <p>Hello <strong>${data.fullName}</strong>,</p>
+              <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${status.toLowerCase()}</strong>.</p>
+              
+              <div style="background: ${statusBg}; padding: 15px; border-radius: 8px; border-left: 4px solid ${statusColor}; margin: 20px 0;">
+                <p style="margin: 0; color: ${statusColor}; font-weight: bold;">Status: ${status}</p>
+                ${adminRemarks ? `<p style="margin: 10px 0 0 0; color: #555;"><strong>Remarks:</strong> ${adminRemarks}</p>` : ''}
+              </div>
+              
+              <p>${isApproved ? "We have updated our records accordingly." : "If you have any questions, please contact the board."}</p>
+              
+              <p>Thank you.</p>
+              <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+              <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+            </div>
+          `,
+        });
+      }
+      
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Update Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for updating member info
+  app.patch("/api/members/:id", async (req, res) => {
+    console.log("[API] Received member update request for:", req.params.id);
+    const { id } = req.params;
+    const { fullName, email, voiceGroup, role, leaveCredits } = req.body;
+    
+    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+
+    try {
+      const memberRef = adminDb.collection('members').doc(id);
+      const updateData: any = {};
+      if (fullName !== undefined) updateData.fullName = fullName;
+      if (email !== undefined) updateData.email = email?.toLowerCase().trim();
+      if (voiceGroup !== undefined) updateData.voiceGroup = voiceGroup;
+      if (role !== undefined) updateData.role = role;
+      if (leaveCredits !== undefined) updateData.leaveCredits = Number(leaveCredits);
+      
+      await memberRef.update(updateData);
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("[API] Member update error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for adding a new member
+  app.post("/api/members", async (req, res) => {
+    console.log("[API] Received member creation request");
+    const { fullName, email, voiceGroup, role, leaveCredits } = req.body;
+    
+    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+    if (!fullName || !email || !voiceGroup || !role) {
+      return res.status(400).json({ error: "Missing required fields" });
+    }
+
+    try {
+      const emailLower = email.toLowerCase().trim();
+      
+      // Check if email already exists
+      const existing = await adminDb.collection('members').where('email', '==', emailLower).get();
+      if (!existing.empty) {
+        return res.status(400).json({ error: "A member with this email already exists" });
+      }
+
+      const newMember = {
+        fullName: fullName.trim(),
+        email: emailLower,
+        voiceGroup,
+        role,
+        leaveCredits: Number(leaveCredits) || 0,
+        createdAt: FieldValue.serverTimestamp()
+      };
+
+      const docRef = await adminDb.collection('members').add(newMember);
+      res.json({ success: true, id: docRef.id });
+    } catch (error: any) {
+      console.error("[API] Member creation error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for deleting a member
+  app.delete("/api/members/:id", async (req, res) => {
+    console.log("[API] Received member deletion request for:", req.params.id);
+    const { id } = req.params;
+    
+    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+
+    try {
+      await adminDb.collection('members').doc(id).delete();
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("[API] Member deletion error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  async function sendGeneralReminders() {
+    console.log("[Reminders] Triggering general absence notification reminder to all members...");
+    
+    if (!db) {
+      console.error("[Reminders] Error: Firestore database is not initialized.");
+      return { success: false, message: "Database not initialized" };
+    }
+
+    try {
+      // Fetch all unique emails from notifications
+      const snapshot = await getDocs(collection(db, 'notifications'));
+      const emails = new Set<string>();
+      
+      snapshot.docs.forEach(doc => {
+        const data = doc.data();
+        if (data.email && data.email.trim()) {
+          emails.add(data.email.trim().toLowerCase());
+        }
+      });
+
+      // Also check users collection if it exists
+      try {
+        const userSnapshot = await getDocs(collection(db, 'users'));
+        userSnapshot.docs.forEach(doc => {
+          const data = doc.data();
+          if (data.email && data.email.trim()) {
+            emails.add(data.email.trim().toLowerCase());
+          }
+        });
+      } catch (e) {
+        console.warn("[Reminders] Could not fetch emails from 'users' collection, skipping.");
+      }
+
+      // Include emails from environment variable
+      const manualEmails = process.env.MEMBER_EMAILS || "";
+      if (manualEmails) {
+        manualEmails.split(',').forEach(email => {
+          const trimmed = email.trim().toLowerCase();
+          if (trimmed) emails.add(trimmed);
+        });
+      }
+
+      const emailList = Array.from(emails);
+      
+      if (emailList.length === 0) {
+        console.log("[Reminders] No recipients found.");
+        return { success: false, message: "No recipients found" };
+      }
+
+      console.log(`[Reminders] Sending general reminder to ${emailList.length} unique recipients.`);
+
+      let sentCount = 0;
+      let errorCount = 0;
+
+      for (const email of emailList) {
+        try {
+          await transporter.sendMail({
+            from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+            to: email,
+            subject: `Reminder: Absence Notification`,
+            html: `
+              <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+                <h2 style="color: #1a1a1a;">Absence Notification Reminder</h2>
+                <p>Hello,</p>
+                <p style="font-size: 16px; line-height: 1.5;">
+                  <strong>Reminder: Please don’t forget to submit a notification if you are going to be absent.</strong>
+                </p>
+                <p>Submitting your absence early helps the organization plan better for rehearsals and performances.</p>
+                <p>You can submit your notification through the member portal.</p>
+                <p>Thank you.</p>
+                <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+                <p style="font-size: 12px; color: #666;">This is an automated reminder from JRGVC Member Portal.</p>
+              </div>
+            `,
+          });
+          sentCount++;
+        } catch (mailError: any) {
+          console.error(`[Reminders] Failed to send to ${email}:`, mailError.message);
+          errorCount++;
+        }
+      }
+
+      return { 
+        success: true, 
+        message: `Reminders sent successfully to ${sentCount} members${errorCount > 0 ? ` (${errorCount} failed)` : ''}`,
+        count: sentCount
+      };
+    } catch (error: any) {
+      console.error("[Reminders] Error in general reminder task:", error.message);
+      throw error;
+    }
+  }
+
+  // API route for manual reminder trigger
+  app.post("/api/trigger-reminders", async (req, res) => {
+    console.log("[API] Manual general reminder trigger received.");
+    try {
+      const result = await sendGeneralReminders();
+      if (result.success) {
+        res.json(result);
+      } else {
+        res.status(400).json(result);
+      }
+    } catch (error: any) {
+      res.status(500).json({ error: "Reminder trigger failed", details: error.message });
+    }
+  });
+
   // API route for sending email notifications
   app.post("/api/notify-admin", async (req, res) => {
     console.log(`[API] Received notification request: type=${req.body.type}`);
@@ -83,6 +785,7 @@ async function startServer() {
       html = `
         <div style="font-family: sans-serif; padding: 20px; color: #333;">
           <h2 style="color: #1a1a1a;">New Absence Notification</h2>
+          <p><strong>Submitted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Name:</strong> ${data.fullName}</p>
           <p><strong>Email:</strong> ${data.email}</p>
           <p><strong>Voice/Section:</strong> ${data.voiceSection || 'N/A'}</p>
@@ -98,6 +801,7 @@ async function startServer() {
       html = `
         <div style="font-family: sans-serif; padding: 20px; color: #333;">
           <h2 style="color: #1a1a1a;">New Speak-Up Submission</h2>
+          <p><strong>Submitted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Type:</strong> ${data.submissionType}</p>
           <p><strong>Urgency:</strong> ${data.urgency}</p>
           <p><strong>Feeling:</strong> ${data.feeling}</p>
@@ -116,7 +820,7 @@ async function startServer() {
           <h2 style="color: #d32f2f;">Log Deletion Notification</h2>
           <p><strong>Item Type:</strong> ${data.itemType}</p>
           <p><strong>Item ID:</strong> ${data.itemId}</p>
-          <p><strong>Deleted At:</strong> ${new Date().toLocaleString()}</p>
+          <p><strong>Deleted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Item Details:</strong></p>
           <pre style="background: #f5f5f5; padding: 10px; border-radius: 5px;">${JSON.stringify(data.itemData, null, 2)}</pre>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
@@ -129,7 +833,7 @@ async function startServer() {
         <div style="font-family: sans-serif; padding: 20px; color: #333;">
           <h2 style="color: #1a1a1a;">Admin Login Notification</h2>
           <p><strong>Admin Email:</strong> ${data.email}</p>
-          <p><strong>Login Time:</strong> ${data.timestamp ? new Date(data.timestamp).toLocaleString() : new Date().toLocaleString()}</p>
+          <p><strong>Login Time:</strong> ${formatPhDateTime(data.timestamp)}</p>
           <p style="background: #e8f5e9; padding: 10px; border-radius: 5px; color: #2e7d32;">
             <strong>Status:</strong> An administrator has successfully logged in and verified their identity.
           </p>
@@ -150,6 +854,63 @@ async function startServer() {
       res.json({ success: true, messageId: info.messageId });
     } catch (error: any) {
       console.error("[API] Error sending email:", error);
+      res.status(500).json({ 
+        error: "Failed to send email notification", 
+        details: error.message,
+        code: error.code
+      });
+    }
+  });
+
+  app.post("/api/notify-user", async (req, res) => {
+    console.log(`[API] Received user notification request: type=${req.body.type}`);
+    const { type, data } = req.body;
+    
+    if (!data.email) {
+      return res.status(400).json({ error: "User email is required" });
+    }
+
+    let subject = "";
+    let html = "";
+
+    if (type === "absence_status") {
+      const isApproved = data.status === "Approved";
+      subject = `Absence Request ${isApproved ? "Approved" : "Denied"}`;
+      
+      const statusColor = isApproved ? "#2e7d32" : "#d32f2f";
+      const statusBg = isApproved ? "#e8f5e9" : "#ffebee";
+      
+      html = `
+        <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+          <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+          <p>Hello <strong>${data.fullName}</strong>,</p>
+          <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${data.status.toLowerCase()}</strong>.</p>
+          
+          <div style="background: ${statusBg}; padding: 15px; border-radius: 8px; border-left: 4px solid ${statusColor}; margin: 20px 0;">
+            <p style="margin: 0; color: ${statusColor}; font-weight: bold;">Status: ${data.status}</p>
+            ${data.adminRemarks ? `<p style="margin: 10px 0 0 0; color: #555;"><strong>Remarks:</strong> ${data.adminRemarks}</p>` : ''}
+          </div>
+          
+          <p>${isApproved ? "We have updated our records accordingly." : "If you have any questions, please contact the board."}</p>
+          
+          <p>Thank you.</p>
+          <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+          <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+        </div>
+      `;
+    }
+
+    try {
+      const info = await transporter.sendMail({
+        from: `"JRGVC Portal" <${process.env.SMTP_USER}>`,
+        to: data.email,
+        subject,
+        html,
+      });
+      console.log(`[API] User email sent successfully: ${info.messageId}`);
+      res.json({ success: true, messageId: info.messageId });
+    } catch (error: any) {
+      console.error("[API] Error sending user email:", error);
       res.status(500).json({ 
         error: "Failed to send email notification", 
         details: error.message,
