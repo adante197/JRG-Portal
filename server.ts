@@ -4,10 +4,9 @@ import path from "path";
 import { fileURLToPath } from "url";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
-import { initializeApp as initializeAdminApp, getApps as getAdminApps, applicationDefault } from "firebase-admin/app";
-import { getFirestore as getAdminFirestore, FieldValue } from "firebase-admin/firestore";
+import admin from 'firebase-admin';
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, doc, getDoc, getDocs, addDoc, updateDoc, deleteDoc, query, where, limit, writeBatch, Timestamp, serverTimestamp } from "firebase/firestore";
+import { getFirestore, collection, doc, getDoc, getDocs, addDoc, updateDoc, deleteDoc, query, where, limit, writeBatch, runTransaction, Timestamp, serverTimestamp } from "firebase/firestore";
 import fs from "fs";
 
 dotenv.config();
@@ -17,21 +16,50 @@ let db: any;
 let adminDb: any;
 try {
   const firebaseConfig = JSON.parse(fs.readFileSync("./firebase-applet-config.json", "utf8"));
-  console.log("[Firebase] Initializing with Project ID:", firebaseConfig.projectId);
+  console.log("[Firebase] Initializing for database:", firebaseConfig.firestoreDatabaseId);
+
+  // Set project ID in environment to help Discovery
+  if (firebaseConfig.projectId) {
+    process.env.GOOGLE_CLOUD_PROJECT = firebaseConfig.projectId;
+  }
   
-  // Initialize Admin
-  const adminApp = (getAdminApps().length === 0) ? initializeAdminApp({
-    credential: applicationDefault(),
-    projectId: firebaseConfig.projectId
-  }) : getAdminApps()[0];
+  // Initialize Admin SDK
+  if (admin.apps.length === 0) {
+    console.log("[Firebase] Initializing Admin app...");
+    admin.initializeApp({
+      projectId: firebaseConfig.projectId
+    });
+  }
+  
+  // Explicitly initialize Admin Firestore with database ID
+  const { getFirestore: getAdminFirestore } = await import('firebase-admin/firestore');
+  adminDb = getAdminFirestore(admin.app(), firebaseConfig.firestoreDatabaseId);
+  
+  // Set global settings
+  adminDb.settings({ 
+    ignoreUndefinedProperties: true
+  });
+  
+  console.log(`[Firebase] Admin Firestore initialized for database: ${firebaseConfig.firestoreDatabaseId}`);
 
-  adminDb = getAdminFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
-  console.log("[Firebase] Admin Firestore initialized.");
-
-  // Use client-side SDK for Firestore for public routes if needed
+  // Use client-side SDK for Firestore
   const app = initializeApp(firebaseConfig);
   db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  console.log("[Firebase] Firestore initialized successfully.");
+  console.log(`[Firebase] Firestore Client initialized successfully for database: ${firebaseConfig.firestoreDatabaseId}`);
+
+  // Diagnostic Test
+  setTimeout(async () => {
+    console.log("[Diagnostic] Running health check...");
+    
+    // Test Client SDK
+    try {
+      const testSnap = await getDocs(query(collection(db, 'members'), limit(1)));
+      console.log(`[Diagnostic] Database Access: SUCCESS (Found ${testSnap.size} members)`);
+    } catch (err: any) {
+      console.error(`[Diagnostic] Database Access: FAILED -`, err.message);
+      console.log("[Diagnostic] Tip: Check if the database instance ID is correct and if security rules are deployed.");
+    }
+  }, 3000);
 } catch (error: any) {
   console.error("Firebase Initialization Error:", error.message);
 }
@@ -222,11 +250,35 @@ async function startServer() {
 
   // Leave Credit Automation & Initialization
   async function initializeMembers() {
-    if (!adminDb) return;
+    if (!db) return;
     try {
-      const snap = await adminDb.collection('members').limit(1).get();
-      if (snap.empty) {
-        console.log("[Members] Initializing member list using Admin SDK...");
+      console.log("[Members] Checking for member initialization and duplicates...");
+      const snap = await getDocs(collection(db, 'members'));
+      const existingEmails = new Set();
+      const duplicatesToDelete: any[] = [];
+      
+      snap.docs.forEach(doc => {
+        const data = doc.data();
+        const email = data.email?.toLowerCase().trim();
+        if (email) {
+          if (existingEmails.has(email)) {
+            duplicatesToDelete.push(doc.ref);
+          } else {
+            existingEmails.add(email);
+          }
+        }
+      });
+
+      if (duplicatesToDelete.length > 0) {
+        console.log(`[Members] Found ${duplicatesToDelete.length} duplicate entries. Cleaning up...`);
+        const batch = writeBatch(db);
+        duplicatesToDelete.forEach(ref => batch.delete(ref));
+        await batch.commit();
+        console.log("[Members] Cleanup complete.");
+      }
+
+      if (existingEmails.size === 0) {
+        console.log("[Members] No members found. Initializing member list...");
         const membersData = [
           // SOPRANO
           { fullName: "CABURAL, VIÑE APRIL ROSE", email: "vinieaprilrose@gmail.com", voiceGroup: "Soprano", role: "Regular" },
@@ -267,18 +319,31 @@ async function startServer() {
           { fullName: "RATA, MARK JOSEPH", email: "ratamarkjoseph.apple@gmail.com", voiceGroup: "Bass", role: "Trainee" }
         ];
 
-        const batch = adminDb.batch();
-        membersData.forEach(m => {
-          const docRef = adminDb.collection('members').doc();
-          batch.set(docRef, {
+        for (const m of membersData) {
+          await addDoc(collection(db, 'members'), {
             ...m,
             email: m.email.toLowerCase().trim(),
             leaveCredits: 0,
-            lastCreditUpdate: FieldValue.serverTimestamp()
+            lastCreditUpdate: serverTimestamp()
           });
-        });
-        await batch.commit();
+        }
         console.log("[Members] Initialization complete.");
+      }
+
+      // Always ensure Admin user profile exists
+      try {
+        const adminEmail = "Adante197@gmail.com";
+        const adminSnap = await getDocs(query(collection(db, 'users'), where('email', '==', adminEmail)));
+        if (adminSnap.empty) {
+          await addDoc(collection(db, 'users'), {
+            uid: "takashiadante101472062", 
+            email: adminEmail,
+            role: "admin"
+          });
+          console.log("[Users] Admin profile created.");
+        }
+      } catch (e: any) {
+        console.warn("[Users] Admin profile check skip:", e.message);
       }
     } catch (error: any) {
       console.error("[Members] Initialization Error:", error.message);
@@ -286,12 +351,12 @@ async function startServer() {
   }
 
   async function processMonthlyCredits() {
-    if (!adminDb) return;
+    if (!db) return;
     try {
       const phNow = getPhTime();
-      const membersSnap = await adminDb.collection('members').get();
-      const batch = adminDb.batch();
+      const membersSnap = await getDocs(collection(db, 'members'));
       let count = 0;
+      const batch = writeBatch(db);
 
       for (const memberDoc of membersSnap.docs) {
         const data = memberDoc.data();
@@ -303,7 +368,7 @@ async function startServer() {
         if (monthsDiff > 0) {
           batch.update(memberDoc.ref, {
             leaveCredits: (data.leaveCredits || 0) + monthsDiff,
-            lastCreditUpdate: FieldValue.serverTimestamp()
+            lastCreditUpdate: serverTimestamp()
           });
           count++;
         }
@@ -334,7 +399,8 @@ async function startServer() {
 
     try {
       const emailStr = (email as string).toLowerCase().trim();
-      const snap = await adminDb.collection('members').where("email", "==", emailStr).get();
+      const memberQuery = query(collection(db, 'members'), where("email", "==", emailStr));
+      const snap = await getDocs(memberQuery);
       
       if (snap.empty) {
         return res.status(404).json({ error: "Member not found" });
@@ -355,8 +421,8 @@ async function startServer() {
 
     try {
       const email = data.email.toLowerCase().trim();
-      const memberQuery = adminDb.collection('members').where("email", "==", email);
-      const memberSnap = await memberQuery.get();
+      const memberQuery = query(collection(db, 'members'), where("email", "==", email));
+      const memberSnap = await getDocs(memberQuery);
 
       if (memberSnap.empty) {
         return res.status(404).json({ error: "You are not registered in the system member list." });
@@ -369,19 +435,19 @@ async function startServer() {
         return res.status(403).json({ error: "You have no remaining leave credits." });
       }
 
-      // Deduct credit and add notification atomically using adminDb
+      // Deduct credit and add notification atomically using Client SDK
       const notificationData = {
         ...data,
-        createdAt: FieldValue.serverTimestamp(),
+        createdAt: serverTimestamp(),
         status: 'Pending'
       };
 
       let newDocId = "";
-      await adminDb.runTransaction(async (transaction: any) => {
+      await runTransaction(db, async (transaction: any) => {
         transaction.update(memberDoc.ref, {
           leaveCredits: memberData.leaveCredits - 1
         });
-        const newNotificationRef = adminDb.collection('notifications').doc();
+        const newNotificationRef = doc(collection(db, 'notifications'));
         newDocId = newNotificationRef.id;
         transaction.set(newNotificationRef, notificationData);
       });
@@ -570,14 +636,24 @@ async function startServer() {
 
   // API route for updating member info
   app.patch("/api/members/:id", async (req, res) => {
-    console.log("[API] Received member update request for:", req.params.id);
     const { id } = req.params;
+    console.log(`[API] Received member update request for id: ${id}`);
     const { fullName, email, voiceGroup, role, leaveCredits } = req.body;
     
-    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+    if (!db) {
+      console.error("[API] Error: Database not initialized for update");
+      return res.status(500).json({ error: "Database not initialized" });
+    }
 
     try {
-      const memberRef = adminDb.collection('members').doc(id);
+      const memberRef = doc(db, 'members', id);
+      const docSnap = await getDoc(memberRef);
+      
+      if (!docSnap.exists()) {
+        console.warn(`[API] Member with id ${id} not found`);
+        return res.status(404).json({ error: "Member not found" });
+      }
+
       const updateData: any = {};
       if (fullName !== undefined) updateData.fullName = fullName;
       if (email !== undefined) updateData.email = email?.toLowerCase().trim();
@@ -585,7 +661,9 @@ async function startServer() {
       if (role !== undefined) updateData.role = role;
       if (leaveCredits !== undefined) updateData.leaveCredits = Number(leaveCredits);
       
-      await memberRef.update(updateData);
+      console.log(`[API] Updating member ${id} with:`, updateData);
+      await updateDoc(memberRef, updateData);
+      console.log(`[API] Member ${id} updated successfully`);
       res.json({ success: true });
     } catch (error: any) {
       console.error("[API] Member update error:", error);
@@ -598,8 +676,13 @@ async function startServer() {
     console.log("[API] Received member creation request");
     const { fullName, email, voiceGroup, role, leaveCredits } = req.body;
     
-    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+    if (!db) {
+      console.error("[API] Error: Database not initialized for creation");
+      return res.status(500).json({ error: "Database not initialized" });
+    }
+    
     if (!fullName || !email || !voiceGroup || !role) {
+      console.warn("[API] Missing required fields for member creation");
       return res.status(400).json({ error: "Missing required fields" });
     }
 
@@ -607,21 +690,24 @@ async function startServer() {
       const emailLower = email.toLowerCase().trim();
       
       // Check if email already exists
-      const existing = await adminDb.collection('members').where('email', '==', emailLower).get();
+      const existing = await getDocs(query(collection(db, 'members'), where('email', '==', emailLower)));
       if (!existing.empty) {
+        console.warn(`[API] Member with email ${emailLower} already exists`);
         return res.status(400).json({ error: "A member with this email already exists" });
       }
 
-      const newMember = {
+      const memberData = {
         fullName: fullName.trim(),
         email: emailLower,
         voiceGroup,
         role,
         leaveCredits: Number(leaveCredits) || 0,
-        createdAt: FieldValue.serverTimestamp()
+        createdAt: serverTimestamp()
       };
 
-      const docRef = await adminDb.collection('members').add(newMember);
+      console.log("[API] Creating new member:", memberData);
+      const docRef = await addDoc(collection(db, 'members'), memberData);
+      console.log(`[API] Member created with ID: ${docRef.id}`);
       res.json({ success: true, id: docRef.id });
     } catch (error: any) {
       console.error("[API] Member creation error:", error);
@@ -634,10 +720,10 @@ async function startServer() {
     console.log("[API] Received member deletion request for:", req.params.id);
     const { id } = req.params;
     
-    if (!adminDb) return res.status(500).json({ error: "Database not initialized" });
+    if (!db) return res.status(500).json({ error: "Database not initialized" });
 
     try {
-      await adminDb.collection('members').doc(id).delete();
+      await deleteDoc(doc(db, 'members', id));
       res.json({ success: true });
     } catch (error: any) {
       console.error("[API] Member deletion error:", error);
@@ -658,7 +744,7 @@ async function startServer() {
       const snapshot = await getDocs(collection(db, 'notifications'));
       const emails = new Set<string>();
       
-      snapshot.docs.forEach(doc => {
+      snapshot.docs.forEach((doc: any) => {
         const data = doc.data();
         if (data.email && data.email.trim()) {
           emails.add(data.email.trim().toLowerCase());
@@ -668,7 +754,7 @@ async function startServer() {
       // Also check users collection if it exists
       try {
         const userSnapshot = await getDocs(collection(db, 'users'));
-        userSnapshot.docs.forEach(doc => {
+        userSnapshot.docs.forEach((doc: any) => {
           const data = doc.data();
           if (data.email && data.email.trim()) {
             emails.add(data.email.trim().toLowerCase());

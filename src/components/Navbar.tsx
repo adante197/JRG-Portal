@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ClipboardCheck, LayoutDashboard, Home, LogOut, HelpCircle, Users } from 'lucide-react';
+import { ClipboardCheck, LayoutDashboard, Home, LogOut, HelpCircle, Users, Calendar } from 'lucide-react';
 
 export default function Navbar() {
   const handleLogout = () => {
@@ -48,6 +48,13 @@ export default function Navbar() {
               >
                 <Users className="w-4 h-4" />
                 <span className="hidden sm:inline uppercase tracking-wider text-[10px]">Directory</span>
+              </Link>
+              <Link 
+                to="/calendar" 
+                className="text-sm font-bold text-zinc-600 hover:text-primary transition-colors flex items-center gap-1.5"
+              >
+                <Calendar className="w-4 h-4" />
+                <span className="hidden sm:inline uppercase tracking-wider text-[10px]">Calendar</span>
               </Link>
               <Link 
                 to="/admin" 
