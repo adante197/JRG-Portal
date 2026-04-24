@@ -47,7 +47,10 @@ export default function AnnouncementPopup() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          onClick={() => setIsOpen(false)}
+          onClick={() => {
+            setIsOpen(false);
+            window.dispatchEvent(new CustomEvent('announcement-closed'));
+          }}
           className="absolute inset-0 bg-zinc-900/60 backdrop-blur-md"
         />
         <motion.div
@@ -72,7 +75,10 @@ export default function AnnouncementPopup() {
             </div>
             
             <button 
-              onClick={() => setIsOpen(false)}
+              onClick={() => {
+                setIsOpen(false);
+                window.dispatchEvent(new CustomEvent('announcement-closed'));
+              }}
               className="absolute top-6 right-6 p-2 bg-black/10 hover:bg-black/20 text-white rounded-full transition-all group"
             >
               <X className="w-5 h-5 group-hover:rotate-90 transition-transform duration-300" />
@@ -100,7 +106,10 @@ export default function AnnouncementPopup() {
             </div>
 
             <button
-              onClick={() => setIsOpen(false)}
+              onClick={() => {
+                setIsOpen(false);
+                window.dispatchEvent(new CustomEvent('announcement-closed'));
+              }}
               className={cn(
                 "w-full py-5 rounded-2xl font-black text-white shadow-xl transition-all hover:scale-[1.02] active:scale-[0.98]",
                 announcement.priority === 'info' ? "bg-blue-600 shadow-blue-500/20" :

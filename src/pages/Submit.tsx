@@ -21,7 +21,7 @@ const formSchema = z.object({
   }),
   otherEvent: z.string().optional(),
   reasonForAbsence: z.enum([
-    'Monthly Leave Credit',
+    'Monthly Leave Credits',
     'Personal Emergency',
     'Health/Medical Reason',
     'Family Concern',
@@ -59,7 +59,7 @@ export default function Submit() {
     resolver: zodResolver(formSchema),
     defaultValues: {
       eventToMiss: 'Mass Service',
-      reasonForAbsence: 'Monthly Leave Credit',
+      reasonForAbsence: 'Monthly Leave Credits',
     },
   });
 
@@ -118,8 +118,8 @@ export default function Submit() {
         toast.success('Notification submitted successfully!');
       }
       
-      // Update local credits
-      if (leaveCredits !== null) {
+      // Update local credits if it was a credit usage
+      if (leaveCredits !== null && data.reasonForAbsence === 'Monthly Leave Credits') {
         setLeaveCredits(leaveCredits - 1);
       }
       
@@ -281,7 +281,7 @@ export default function Submit() {
                 {...register('reasonForAbsence')}
                 className="w-full px-4 py-3 bg-zinc-50 border border-zinc-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all appearance-none text-zinc-900 font-medium"
               >
-                <option value="Monthly Leave Credit">Monthly Leave Credit</option>
+                <option value="Monthly Leave Credits">Monthly Leave Credits</option>
                 <option value="Personal Emergency">Personal Emergency</option>
                 <option value="Health/Medical Reason">Health/Medical Reason</option>
                 <option value="Family Concern">Family Concern</option>

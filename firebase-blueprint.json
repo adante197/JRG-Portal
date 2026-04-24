@@ -150,9 +150,52 @@
         "lastCreditUpdate": { "type": "string", "format": "date-time", "description": "Last time leave credits were automatically added" }
       },
       "required": ["fullName", "email", "voiceGroup", "role", "leaveCredits"]
+    },
+    "OOTDConfig": {
+      "title": "OOTD Configuration",
+      "description": "Configuration for the Outfit of the Day popup.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "description": "Whether the OOTD popup is currently visible" },
+        "boysImage": { "type": "string", "description": "URL to the boys outfit image" },
+        "girlsImage": { "type": "string", "description": "URL to the girls outfit image" },
+        "description": { "type": "string", "description": "Optional description or notes about the outfit" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "When the OOTD settings were last updated" }
+      },
+      "required": ["enabled", "boysImage", "girlsImage", "updatedAt"]
+    },
+    "CostumeRequest": {
+      "title": "Costume Request",
+      "description": "A formal request for costume or uniform coordination.",
+      "type": "object",
+      "properties": {
+        "requestDate": { "type": "string", "format": "date", "description": "Date the request was made" },
+        "fullName": { "type": "string", "description": "Last Name, First Name" },
+        "voiceSection": { "type": "string", "enum": ["Soprano", "Alto", "Tenor", "Bass", "Conductor"] },
+        "email": { "type": "string", "format": "email" },
+        "eventName": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["Concert", "Mass Service", "Performance/Gig", "Others"] },
+        "eventTypeSpecify": { "type": "string" },
+        "eventDate": { "type": "string", "format": "date" },
+        "venue": { "type": "string" },
+        "category": { "type": "string", "enum": ["Uniform", "Costume"] },
+        "costumeNeeds": { "type": "string" },
+        "preferredSize": { "type": "string", "enum": ["XS", "S", "M", "L", "XL", "Others"] },
+        "preferredSizeSpecify": { "type": "string" },
+        "accessories": { "type": "boolean" },
+        "footwear": { "type": "boolean" },
+        "additionalRequirementSpecify": { "type": "string" },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestDate", "fullName", "voiceSection", "email", "eventName", "eventType", "eventDate", "venue", "category", "costumeNeeds", "preferredSize", "status", "submittedAt"]
     }
   },
   "firestore": {
+    "/costume_requests/{requestId}": {
+      "schema": "CostumeRequest",
+      "description": "Collection of all costume and uniform requests."
+    },
     "/notifications/{notificationId}": {
       "schema": "AbsenceNotification",
       "description": "Collection of all absence notifications."
@@ -188,6 +231,10 @@
     "/members/{memberId}": {
       "schema": "Member",
       "description": "Collection of choir members with credit tracking."
+    },
+    "/settings/{settingId}": {
+      "schema": "OOTDConfig",
+      "description": "Configuration settings for the app."
     }
   }
 }

@@ -14,6 +14,7 @@ import Directory from './pages/Directory';
 import Members from './pages/Members';
 import CalendarPage from './pages/CalendarPage';
 import Onboarding from './components/Onboarding';
+import CostumeRequestForm from './pages/CostumeRequestForm';
 
 export default function App() {
   return (
@@ -28,6 +29,7 @@ export default function App() {
           <Route path="/directory" element={<Directory />} />
           <Route path="/calendar" element={<CalendarPage />} />
           <Route path="/members" element={<Members />} />
+          <Route path="/costume-request" element={<CostumeRequestForm />} />
           <Route path="/admin" element={<Admin />} />
         </Routes>
       </Layout>

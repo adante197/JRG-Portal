@@ -38,7 +38,13 @@ import {
   Info,
   Loader2,
   Music,
-  Award
+  Award,
+  Shirt,
+  Scissors,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { 
   BarChart, 
@@ -52,15 +58,15 @@ import {
 } from 'recharts';
 import { format } from 'date-fns';
 import * as XLSX from 'xlsx';
-import { AbsenceNotification, SpeakUpSubmission, LogisticsEntry, AuditLog, AssignmentPanel, AssignmentRow, Announcement, Member } from '../types';
-import { auth, db, logout, updateNotificationStatus, deleteNotification, deleteSpeakUp, deleteLogistics, handleFirestoreError, OperationType, loginAnonymously, logAuditAction, bulkUpdateNotificationStatus, bulkDeleteNotifications, updateAssignmentPanel, updateAnnouncement } from '../lib/firebase';
+import { AbsenceNotification, SpeakUpSubmission, LogisticsEntry, AuditLog, AssignmentPanel, AssignmentRow, Announcement, Member, OOTDConfig, CostumeRequest } from '../types';
+import { auth, db, logout, updateNotificationStatus, deleteNotification, deleteSpeakUp, deleteLogistics, handleFirestoreError, OperationType, loginAnonymously, logAuditAction, bulkUpdateNotificationStatus, bulkDeleteNotifications, updateAssignmentPanel, updateAnnouncement, bulkUpdateMemberCredits, updateOOTD, deleteCostumeRequest, updateCostumeRequestStatus } from '../lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { collection, query, orderBy, onSnapshot, Timestamp, doc } from 'firebase/firestore';
 import { cn } from '../lib/utils';
 import { toast } from 'sonner';
 
 const REASON_COLORS = {
-  'Monthly Leave Credit': '#1e3a8a', // Primary Blue
+  'Monthly Leave Credits': '#1e3a8a', // Primary Blue
   'Personal Emergency': '#d4af37', // Accent Gold
   'Health/Medical Reason': '#ef4444', // Keep Red for health
   'Family Concern': '#3b82f6', // Lighter Blue
@@ -75,13 +81,19 @@ export default function Admin() {
   const [notifications, setNotifications] = useState<AbsenceNotification[]>([]);
   const [speakUpSubmissions, setSpeakUpSubmissions] = useState<SpeakUpSubmission[]>([]);
   const [logisticsEntries, setLogisticsEntries] = useState<LogisticsEntry[]>([]);
+  const [costumeRequests, setCostumeRequests] = useState<CostumeRequest[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [activeTab, setActiveTab] = useState<'notifications' | 'speakup' | 'logistics' | 'audit' | 'assignments' | 'announcements' | 'members'>('notifications');
+  const [activeTab, setActiveTab] = useState<'notifications' | 'speakup' | 'logistics' | 'audit' | 'assignments' | 'announcements' | 'members' | 'ootd' | 'costumerequests'>('notifications');
   const [members, setMembers] = useState<Member[]>([]);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [isUpdatingMember, setIsUpdatingMember] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('All');
+  
+  // Pagination State for Notifications
+  const [notifPage, setNotifPage] = useState(1);
+  const [notifItemsPerPage] = useState(10);
+  const [notifSortOrder, setNotifSortOrder] = useState<'asc' | 'desc'>('desc');
   
   // Universal Login State
   const [username, setUsername] = useState('');
@@ -94,6 +106,7 @@ export default function Admin() {
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; type: 'notification' | 'speakup' | 'logistics' | 'member' } | null>(null);
   const [reviewingNotification, setReviewingNotification] = useState<{ id: string; status: 'Approved' | 'Rejected'; notification: AbsenceNotification } | null>(null);
   const [viewingNotification, setViewingNotification] = useState<AbsenceNotification | null>(null);
+  const [viewingSpeakUp, setViewingSpeakUp] = useState<SpeakUpSubmission | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [adminRemarks, setAdminRemarks] = useState('');
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
@@ -105,6 +118,12 @@ export default function Admin() {
     role: 'Regular',
     leaveCredits: 0
   });
+
+  // Bulk Edit Credits State
+  const [bulkCreditAdjustment, setBulkCreditAdjustment] = useState<number>(1);
+  const [bulkCreditMode, setBulkCreditMode] = useState<'add' | 'set'>('add');
+  const [showBulkCreditModal, setShowBulkCreditModal] = useState(false);
+  const [isBulkUpdatingCredits, setIsBulkUpdatingCredits] = useState(false);
 
   // Assignment Panel State
   const [assignmentData, setAssignmentData] = useState<Partial<AssignmentPanel>>({
@@ -128,6 +147,15 @@ export default function Admin() {
     endDate: ''
   });
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState(false);
+  
+  // OOTD State
+  const [ootdData, setOotdData] = useState<Partial<OOTDConfig>>({
+    enabled: false,
+    boysImage: '',
+    girlsImage: '',
+    description: ''
+  });
+  const [isSavingOOTD, setIsSavingOOTD] = useState(false);
 
   const ITEM_OPTIONS = [
     'Piano',
@@ -199,6 +227,18 @@ export default function Admin() {
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'logistics_entries');
     });
+    
+    const qCostume = query(collection(db, 'costume_requests'), orderBy('submittedAt', 'desc'));
+    const unsubscribeCostume = onSnapshot(qCostume, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data(),
+        submittedAt: doc.data().submittedAt?.toDate?.()?.toISOString() || new Date().toISOString()
+      })) as CostumeRequest[];
+      setCostumeRequests(data);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'costume_requests');
+    });
 
     const qAuditLogs = query(collection(db, 'audit_logs'), orderBy('timestamp', 'desc'));
     const unsubscribeAuditLogs = onSnapshot(qAuditLogs, (snapshot) => {
@@ -228,13 +268,36 @@ export default function Admin() {
       handleFirestoreError(error, OperationType.GET, 'announcements/current');
     });
 
+    const unsubscribeOOTD = onSnapshot(doc(db, 'settings', 'ootd'), (doc) => {
+      if (doc.exists()) {
+        setOotdData(doc.data() as OOTDConfig);
+      }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'settings/ootd');
+    });
+
     const qMembers = query(collection(db, 'members'), orderBy('fullName', 'asc'));
     const unsubscribeMembers = onSnapshot(qMembers, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({
+      const allData = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data()
       })) as Member[];
-      setMembers(data);
+      
+      // Deduplicate by email just in case
+      const uniqueData: Member[] = [];
+      const seenEmails = new Set();
+      
+      allData.forEach(member => {
+        const email = member.email?.toLowerCase().trim();
+        if (email && !seenEmails.has(email)) {
+          seenEmails.add(email);
+          uniqueData.push(member);
+        } else if (!email) {
+          uniqueData.push(member);
+        }
+      });
+      
+      setMembers(uniqueData);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'members');
     });
@@ -243,9 +306,11 @@ export default function Admin() {
       unsubscribeNotifications();
       unsubscribeSpeakUp();
       unsubscribeLogistics();
+      unsubscribeCostume();
       unsubscribeAuditLogs();
       unsubscribeAssignment();
       unsubscribeAnnouncement();
+      unsubscribeOOTD();
       unsubscribeMembers();
     };
   }, [user, isLocalAdmin]);
@@ -322,25 +387,37 @@ export default function Admin() {
     }
   };
 
-  const filteredNotifications = notifications.filter(n => {
-    const searchTerms = search.toLowerCase().split(' ').filter(term => term.length > 0);
-    if (searchTerms.length === 0) return filter === 'All' || n.status === filter;
+  const filteredNotifications = notifications
+    .filter(n => {
+      const searchTerms = search.toLowerCase().split(' ').filter(term => term.length > 0);
+      if (searchTerms.length === 0) return filter === 'All' || n.status === filter;
 
-    const searchableText = [
-      n.fullName || 'Anonymous',
-      n.email || '',
-      n.voiceSection || '',
-      n.eventToMiss || '',
-      n.reasonForAbsence || '',
-      n.status || '',
-      n.dateOfAbsence || '',
-      n.adminRemarks || ''
-    ].join(' ').toLowerCase();
+      const searchableText = [
+        n.fullName || 'Anonymous',
+        n.email || '',
+        n.voiceSection || '',
+        n.eventToMiss || '',
+        n.reasonForAbsence || '',
+        n.status || '',
+        n.dateOfAbsence || '',
+        n.adminRemarks || ''
+      ].join(' ').toLowerCase();
 
-    const matchesSearch = searchTerms.every(term => searchableText.includes(term));
-    const matchesFilter = filter === 'All' || n.status === filter;
-    return matchesSearch && matchesFilter;
-  });
+      const matchesSearch = searchTerms.every(term => searchableText.includes(term));
+      const matchesFilter = filter === 'All' || n.status === filter;
+      return matchesSearch && matchesFilter;
+    })
+    .sort((a, b) => {
+      const dateA = new Date(a.dateOfAbsence).getTime();
+      const dateB = new Date(b.dateOfAbsence).getTime();
+      return notifSortOrder === 'desc' ? dateB - dateA : dateA - dateB;
+    });
+
+  const totalNotifPages = Math.ceil(filteredNotifications.length / notifItemsPerPage);
+  const paginatedNotifications = filteredNotifications.slice(
+    (notifPage - 1) * notifItemsPerPage,
+    notifPage * notifItemsPerPage
+  );
 
   const filteredSpeakUp = speakUpSubmissions.filter(s => {
     const searchTerms = search.toLowerCase().split(' ').filter(term => term.length > 0);
@@ -374,6 +451,26 @@ export default function Admin() {
 
     const matchesSearch = searchTerms.every(term => searchableText.includes(term));
     const matchesFilter = filter === 'All' || (filter === 'Damaged' ? l.isDamaged : !l.isDamaged);
+    return matchesSearch && matchesFilter;
+  });
+
+  const filteredCostumeRequests = costumeRequests.filter(c => {
+    const searchTerms = search.toLowerCase().split(' ').filter(term => term.length > 0);
+    if (searchTerms.length === 0) return filter === 'All' || c.status === filter;
+
+    const searchableText = [
+      c.fullName || '',
+      c.email || '',
+      c.voiceSection || '',
+      c.eventName || '',
+      c.eventType || '',
+      c.category || '',
+      c.costumeNeeds || '',
+      c.status || ''
+    ].join(' ').toLowerCase();
+
+    const matchesSearch = searchTerms.every(term => searchableText.includes(term));
+    const matchesFilter = filter === 'All' || c.status === filter;
     return matchesSearch && matchesFilter;
   });
 
@@ -411,7 +508,7 @@ export default function Admin() {
   });
 
   const statsData = [
-    { name: 'Monthly Leave Credit', count: notifications.filter(n => n.reasonForAbsence === 'Monthly Leave Credit').length },
+    { name: 'Monthly Leave Credits', count: notifications.filter(n => n.reasonForAbsence === 'Monthly Leave Credits').length },
     { name: 'Personal Emergency', count: notifications.filter(n => n.reasonForAbsence === 'Personal Emergency').length },
     { name: 'Health/Medical Reason', count: notifications.filter(n => n.reasonForAbsence === 'Health/Medical Reason').length },
     { name: 'Family Concern', count: notifications.filter(n => n.reasonForAbsence === 'Family Concern').length },
@@ -421,11 +518,16 @@ export default function Admin() {
 
   useEffect(() => {
     setSelectedIds([]);
+    setNotifPage(1);
   }, [activeTab, filter, search]);
 
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.checked) {
-      setSelectedIds(filteredNotifications.map(n => n.id));
+      if (activeTab === 'notifications') {
+        setSelectedIds(filteredNotifications.map(n => n.id));
+      } else if (activeTab === 'members') {
+        setSelectedIds(filteredMembers.map(m => m.id));
+      }
     } else {
       setSelectedIds([]);
     }
@@ -460,6 +562,58 @@ export default function Admin() {
       toast.error('Failed to update notifications');
     } finally {
       setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleBulkCostumeStatusUpdate = async (status: 'Approved' | 'Rejected') => {
+    if (selectedIds.length === 0) return;
+    
+    setIsUpdatingStatus(true);
+    try {
+      await Promise.all(selectedIds.map(id => updateCostumeRequestStatus(id, status)));
+      toast.success(`Successfully ${status.toLowerCase()} ${selectedIds.length} costume requests`);
+      
+      if (sessionEmail || user) {
+        logAuditAction({
+          adminEmail: sessionEmail || user?.email || 'Unknown',
+          adminUid: user?.uid || 'local-session',
+          action: `Bulk ${status.toLowerCase()} costume requests`,
+          details: { count: selectedIds.length, ids: selectedIds }
+        });
+      }
+      
+      setSelectedIds([]);
+    } catch (error) {
+      toast.error('Failed to update costume requests');
+    } finally {
+      setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleBulkCreditUpdate = async () => {
+    if (selectedIds.length === 0) return;
+    
+    setIsBulkUpdatingCredits(true);
+    try {
+      await bulkUpdateMemberCredits(selectedIds, bulkCreditAdjustment, bulkCreditMode);
+      toast.success(`Successfully updated credits for ${selectedIds.length} members`);
+      
+      // Log the action
+      if (sessionEmail || user) {
+        logAuditAction({
+          adminEmail: sessionEmail || user?.email || 'Unknown',
+          adminUid: user?.uid || 'local-session',
+          action: 'Bulk credit adjustment',
+          details: { count: selectedIds.length, adjustment: bulkCreditAdjustment, mode: bulkCreditMode, ids: selectedIds }
+        });
+      }
+      
+      setSelectedIds([]);
+      setShowBulkCreditModal(false);
+    } catch (error: any) {
+      toast.error(error.message || 'Failed to update credits');
+    } finally {
+      setIsBulkUpdatingCredits(false);
     }
   };
 
@@ -526,6 +680,92 @@ export default function Admin() {
       toast.error('Failed to update announcement');
     } finally {
       setIsSavingAnnouncement(false);
+    }
+  };
+
+  const handleOOTDSave = async () => {
+    setIsSavingOOTD(true);
+    try {
+      await updateOOTD(ootdData);
+      toast.success('OOTD settings updated successfully');
+      
+      if (sessionEmail || user) {
+        logAuditAction({
+          adminEmail: sessionEmail || user?.email || 'Unknown',
+          adminUid: user?.uid || 'local-session',
+          action: 'Updated OOTD Settings',
+          details: { enabled: ootdData.enabled }
+        });
+      }
+    } catch (error) {
+      toast.error('Failed to update OOTD settings');
+    } finally {
+      setIsSavingOOTD(false);
+    }
+  };
+
+  const handleImageDrop = (e: React.DragEvent, type: 'boys' | 'girls') => {
+    e.preventDefault();
+    const file = e.dataTransfer.files[0];
+    processImageFile(file, type);
+  };
+
+  const handleImageFileSelect = (e: React.ChangeEvent<HTMLInputElement>, type: 'boys' | 'girls') => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processImageFile(file, type);
+    }
+  };
+
+  const processImageFile = (file: File, type: 'boys' | 'girls') => {
+    if (file && file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const img = new Image();
+        img.onload = () => {
+          // Canvas compression
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          
+          // Max dimensions for OOTD preview
+          const MAX_SIZE = 800;
+          if (width > height) {
+            if (width > MAX_SIZE) {
+              height *= MAX_SIZE / width;
+              width = MAX_SIZE;
+            }
+          } else {
+            if (height > MAX_SIZE) {
+              width *= MAX_SIZE / height;
+              height = MAX_SIZE;
+            }
+          }
+          
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx?.drawImage(img, 0, 0, width, height);
+          
+          // Compress to JPEG with 0.7 quality
+          const compressedBase64 = canvas.toDataURL('image/jpeg', 0.7);
+          
+          // Each image should be under 400KB to allow two + metadata in 1MB
+          if (compressedBase64.length > 450000) {
+            toast.error("Even compressed, this image is too large. Please use a smaller file.");
+            return;
+          }
+          
+          setOotdData(prev => ({ 
+            ...prev, 
+            [type === 'boys' ? 'boysImage' : 'girlsImage']: compressedBase64 
+          }));
+        };
+        img.src = event.target?.result as string;
+      };
+      reader.readAsDataURL(file);
+    } else {
+      toast.error("Please drop a valid image file.");
     }
   };
 
@@ -783,6 +1023,26 @@ export default function Admin() {
         m.leaveCredits
       ]);
       downloadExcel(headers, rows, 'members_list');
+    } else if (activeTab === 'costumerequests') {
+      const headers = ['Full Name', 'Voice Section', 'Email', 'Event Name', 'Event Type', 'Event Date', 'Venue', 'Category', 'Needs', 'Size', 'Accessories', 'Footwear', 'Specs', 'Status', 'Submitted At'];
+      const rows = filteredCostumeRequests.map(c => [
+        c.fullName,
+        c.voiceSection,
+        c.email,
+        c.eventName,
+        c.eventType === 'Others' ? c.eventTypeSpecify : c.eventType,
+        c.eventDate,
+        c.venue,
+        c.category,
+        c.costumeNeeds,
+        c.preferredSize === 'Others' ? c.preferredSizeSpecify : c.preferredSize,
+        c.accessories ? 'Yes' : 'No',
+        c.footwear ? 'Yes' : 'No',
+        c.additionalRequirementSpecify,
+        c.status,
+        c.submittedAt
+      ]);
+      downloadExcel(headers, rows, 'costume_requests_report');
     } else {
       const headers = ['Item Name', 'Serial No.', 'Quantity', 'Damaged', 'Description', 'Submitted At'];
       const rows = filteredLogistics.map(l => [
@@ -1086,77 +1346,99 @@ export default function Admin() {
         </div>
       </div>
 
-      <div className="flex items-center gap-2 p-1 bg-zinc-100 rounded-2xl w-fit">
-        <button
-          onClick={() => { setActiveTab('notifications'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'notifications' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <ClipboardCheck className="w-4 h-4" />
-          Absence Notifications
-        </button>
-        <button
-          onClick={() => { setActiveTab('speakup'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'speakup' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <MessageSquare className="w-4 h-4" />
-          Speak-Up Space
-        </button>
-        <button
-          onClick={() => { setActiveTab('logistics'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'logistics' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <Package className="w-4 h-4" />
-          Logistics Hub
-        </button>
-        <button
-          onClick={() => { setActiveTab('audit'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'audit' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <History className="w-4 h-4" />
-          Audit Logs
-        </button>
-        <button
-          onClick={() => { setActiveTab('assignments'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'assignments' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <Truck className="w-4 h-4" />
-          Assignments
-        </button>
-        <button
-          onClick={() => { setActiveTab('announcements'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'announcements' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <Megaphone className="w-4 h-4" />
-          Announcements
-        </button>
-        <button
-          onClick={() => { setActiveTab('members'); setFilter('All'); setSearch(''); }}
-          className={cn(
-            "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all",
-            activeTab === 'members' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
-          )}
-        >
-          <Users className="w-4 h-4" />
-          Members
-        </button>
+      <div className="max-w-full overflow-x-auto pb-2 -mx-4 px-4 scrollbar-hide">
+        <div className="flex items-center gap-2 p-1 bg-zinc-100 rounded-2xl w-max md:w-fit">
+          <button
+            onClick={() => { setActiveTab('notifications'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'notifications' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <ClipboardCheck className="w-4 h-4" />
+            Absence Notifications
+          </button>
+          <button
+            onClick={() => { setActiveTab('speakup'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'speakup' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <MessageSquare className="w-4 h-4" />
+            Speak-Up Space
+          </button>
+          <button
+            onClick={() => { setActiveTab('logistics'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'logistics' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Package className="w-4 h-4" />
+            Logistics Hub
+          </button>
+          <button
+            onClick={() => { setActiveTab('audit'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'audit' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <History className="w-4 h-4" />
+            Audit Logs
+          </button>
+          <button
+            onClick={() => { setActiveTab('assignments'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'assignments' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Truck className="w-4 h-4" />
+            Assignments
+          </button>
+          <button
+            onClick={() => { setActiveTab('announcements'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'announcements' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Megaphone className="w-4 h-4" />
+            Announcements
+          </button>
+          <button
+            onClick={() => { setActiveTab('ootd'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'ootd' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Shirt className="w-4 h-4" />
+            OOTD
+          </button>
+          <button
+            onClick={() => { setActiveTab('costumerequests'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'costumerequests' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Scissors className="w-4 h-4" />
+            Costume Requests
+          </button>
+          <button
+            onClick={() => { setActiveTab('members'); setFilter('All'); setSearch(''); }}
+            className={cn(
+              "flex items-center gap-2 px-6 py-2.5 rounded-xl text-sm font-bold transition-all whitespace-nowrap",
+              activeTab === 'members' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-primary"
+            )}
+          >
+            <Users className="w-4 h-4" />
+            Members
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -1331,6 +1613,49 @@ export default function Admin() {
               </div>
             </div>
           </>
+        ) : activeTab === 'costumerequests' ? (
+          <>
+            <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="p-3 bg-primary/10 rounded-2xl">
+                  <Scissors className="w-6 h-6 text-primary" />
+                </div>
+                <span className="text-xs font-bold text-amber-600 bg-amber-50 px-2 py-1 rounded-full">
+                  {costumeRequests.filter(c => c.status === 'Pending').length} Pending
+                </span>
+              </div>
+              <div>
+                <p className="text-sm font-medium text-zinc-500">Total Requests</p>
+                <p className="text-3xl font-bold text-zinc-900">{costumeRequests.length}</p>
+              </div>
+            </div>
+            <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="p-3 bg-primary/10 rounded-2xl">
+                  <CheckCircle2 className="w-6 h-6 text-primary" />
+                </div>
+              </div>
+              <div>
+                <p className="text-sm font-medium text-zinc-500">Approved</p>
+                <p className="text-3xl font-bold text-zinc-900">
+                  {costumeRequests.filter(c => c.status === 'Approved').length}
+                </p>
+              </div>
+            </div>
+            <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="p-3 bg-primary/10 rounded-2xl">
+                  <Users className="w-6 h-6 text-primary" />
+                </div>
+              </div>
+              <div>
+                <p className="text-sm font-medium text-zinc-500">Unique Requesters</p>
+                <p className="text-3xl font-bold text-zinc-900">
+                  {new Set(costumeRequests.map(c => c.email)).size}
+                </p>
+              </div>
+            </div>
+          </>
         ) : activeTab === 'assignments' ? (
           <>
             <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-4">
@@ -1360,7 +1685,7 @@ export default function Admin() {
               </div>
             </div>
           </>
-        ) : (
+        ) : activeTab === 'audit' ? (
           <>
             <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-4">
               <div className="flex items-center justify-between">
@@ -1400,11 +1725,11 @@ export default function Admin() {
               </div>
             </div>
           </>
-        )}
+        ) : null}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2 space-y-6">
+      <div className="space-y-8">
+        <div className="space-y-6">
           <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl shadow-sm overflow-hidden">
             <div className="p-6 border-b border-zinc-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex flex-col md:flex-row md:items-center gap-4 flex-1">
@@ -1490,6 +1815,13 @@ export default function Admin() {
                       <option value="Tenor">Tenor</option>
                       <option value="Bass">Bass</option>
                     </>
+                  ) : activeTab === 'costumerequests' ? (
+                    <>
+                      <option value="All">All Status</option>
+                      <option value="Pending">Pending</option>
+                      <option value="Approved">Approved</option>
+                      <option value="Rejected">Rejected</option>
+                    </>
                   ) : (
                     <>
                       <option value="All">All Items</option>
@@ -1501,9 +1833,86 @@ export default function Admin() {
               </div>
             </div>
 
+            {selectedIds.length > 0 && (
+              <motion.div 
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="mx-6 mb-6 p-4 bg-primary/5 border border-primary/10 rounded-2xl flex items-center justify-between"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="bg-primary text-white text-xs font-black px-2 py-1 rounded-md">
+                    {selectedIds.length}
+                  </div>
+                  <span className="text-sm font-bold text-primary">items selected</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {activeTab === 'notifications' ? (
+                    <>
+                      <button 
+                        onClick={() => handleBulkStatusUpdate('Approved')}
+                        disabled={isUpdatingStatus}
+                        className="px-4 py-2 bg-green-600 text-white text-xs font-bold rounded-xl hover:bg-green-700 transition-colors flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Approve Selected
+                      </button>
+                      <button 
+                        onClick={() => handleBulkStatusUpdate('Rejected')}
+                        disabled={isUpdatingStatus}
+                        className="px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-xl hover:bg-red-700 transition-colors flex items-center gap-2 disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Reject Selected
+                      </button>
+                      <button 
+                        onClick={handleBulkDelete}
+                        className="p-2 text-zinc-400 hover:text-red-600 transition-colors hover:bg-red-50 rounded-xl"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    </>
+                  ) : activeTab === 'members' ? (
+                    <>
+                      <button 
+                        onClick={() => setShowBulkCreditModal(true)}
+                        className="px-4 py-2 bg-primary text-white text-xs font-bold rounded-xl hover:bg-primary/90 transition-colors flex items-center gap-2"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Adjust Credits
+                      </button>
+                    </>
+                  ) : activeTab === 'costumerequests' ? (
+                    <>
+                      <button 
+                        onClick={() => handleBulkCostumeStatusUpdate('Approved')}
+                        className="px-4 py-2 bg-green-600 text-white text-xs font-bold rounded-xl hover:bg-green-700 transition-colors flex items-center gap-2"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Approve Selected
+                      </button>
+                      <button 
+                        onClick={() => handleBulkCostumeStatusUpdate('Rejected')}
+                        className="px-4 py-2 bg-red-600 text-white text-xs font-bold rounded-xl hover:bg-red-700 transition-colors flex items-center gap-2"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Reject Selected
+                      </button>
+                    </>
+                  ) : null}
+                  <button 
+                    onClick={() => setSelectedIds([])}
+                    className="ml-4 text-xs font-bold text-zinc-400 hover:text-zinc-600 underline"
+                  >
+                    Clear Selection
+                  </button>
+                </div>
+              </motion.div>
+            )}
+
             <div className="overflow-x-auto">
               {activeTab === 'notifications' ? (
-                <table className="w-full text-left border-collapse">
+                <>
+                  <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-zinc-50/50">
                       <th className="px-6 py-4 w-10">
@@ -1515,14 +1924,26 @@ export default function Admin() {
                         />
                       </th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Member</th>
-                      <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Date</th>
+                      <th 
+                        className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider cursor-pointer hover:text-primary transition-colors group"
+                        onClick={() => setNotifSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
+                      >
+                        <div className="flex items-center gap-1">
+                          Date
+                          {notifSortOrder === 'desc' ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          )}
+                        </div>
+                      </th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Event/Activity</th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Status</th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
-                    {filteredNotifications.map((notif) => (
+                    {paginatedNotifications.map((notif) => (
                       <tr key={notif.id} className={cn(
                         "hover:bg-zinc-50 transition-colors",
                         selectedIds.includes(notif.id) && "bg-primary/5"
@@ -1610,7 +2031,7 @@ export default function Admin() {
                         </td>
                       </tr>
                     ))}
-                    {filteredNotifications.length === 0 && (
+                    {paginatedNotifications.length === 0 && (
                       <tr>
                         <td colSpan={6} className="px-6 py-12 text-center text-zinc-500 font-medium">
                           No notifications found.
@@ -1619,6 +2040,53 @@ export default function Admin() {
                     )}
                   </tbody>
                 </table>
+
+                {filteredNotifications.length > 0 && (
+                  <div className="px-6 py-4 border-t border-zinc-100 flex flex-col sm:flex-row items-center justify-between gap-4 bg-zinc-50/30">
+                    <p className="text-xs font-bold text-zinc-400 uppercase tracking-widest text-center sm:text-left">
+                      Showing {(notifPage - 1) * notifItemsPerPage + 1} - {Math.min(notifPage * notifItemsPerPage, filteredNotifications.length)} of {filteredNotifications.length} notifications
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <button 
+                        onClick={() => setNotifPage(prev => Math.max(1, prev - 1))}
+                        disabled={notifPage === 1}
+                        className="p-2 text-zinc-400 hover:text-primary hover:bg-primary/5 rounded-xl transition-all disabled:opacity-30 disabled:hover:bg-transparent"
+                      >
+                        <ChevronLeft className="w-5 h-5" />
+                      </button>
+                      
+                      {Array.from({ length: totalNotifPages }, (_, i) => i + 1)
+                        .filter(p => p === 1 || p === totalNotifPages || Math.abs(p - notifPage) <= 1)
+                        .map((p, i, arr) => (
+                          <div key={p} className="flex items-center gap-1">
+                            {i > 0 && arr[i-1] !== p - 1 && (
+                              <span className="text-zinc-300 px-1">...</span>
+                            )}
+                            <button 
+                              onClick={() => setNotifPage(p)}
+                              className={cn(
+                                "w-8 h-8 text-xs font-bold rounded-lg transition-all",
+                                notifPage === p 
+                                  ? "bg-primary text-white shadow-lg shadow-primary/20" 
+                                  : "text-zinc-500 hover:text-primary hover:bg-primary/5"
+                              )}
+                            >
+                              {p}
+                            </button>
+                          </div>
+                        ))}
+
+                      <button 
+                        onClick={() => setNotifPage(prev => Math.min(totalNotifPages, prev + 1))}
+                        disabled={notifPage === totalNotifPages}
+                        className="p-2 text-zinc-400 hover:text-primary hover:bg-primary/5 rounded-xl transition-all disabled:opacity-30 disabled:hover:bg-transparent"
+                      >
+                        <ChevronRight className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
               ) : activeTab === 'speakup' ? (
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -1676,13 +2144,22 @@ export default function Admin() {
                           {sub.feeling === 'Frustrated' && <Frown className="w-5 h-5 text-red-500" />}
                         </td>
                         <td className="px-6 py-4">
-                          <button 
-                            onClick={() => handleDeleteSpeakUp(sub.id)}
-                            className="p-2 hover:bg-zinc-100 rounded-lg transition-colors text-zinc-400 hover:text-red-600"
-                            title="Delete"
-                          >
-                            <Trash2 className="w-5 h-5" />
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button 
+                              onClick={() => setViewingSpeakUp(sub)}
+                              className="p-2 hover:bg-zinc-100 rounded-lg transition-colors text-zinc-400 hover:text-primary"
+                              title="View Details"
+                            >
+                              <Eye className="w-5 h-5" />
+                            </button>
+                            <button 
+                              onClick={() => handleDeleteSpeakUp(sub.id)}
+                              className="p-2 hover:bg-zinc-100 rounded-lg transition-colors text-zinc-400 hover:text-red-600"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-5 h-5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1756,6 +2233,114 @@ export default function Admin() {
                       <tr>
                         <td colSpan={7} className="px-6 py-12 text-center text-zinc-500 font-medium">
                           No logistics entries found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              ) : activeTab === 'costumerequests' ? (
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-zinc-100 italic">
+                      <th className="px-6 py-4">
+                        <input 
+                          type="checkbox" 
+                          onChange={handleSelectAll}
+                          checked={selectedIds.length === filteredCostumeRequests.length && filteredCostumeRequests.length > 0}
+                          className="rounded border-zinc-300 text-primary focus:ring-primary"
+                        />
+                      </th>
+                      <th className="px-4 py-4 text-left text-xs font-bold text-zinc-400 uppercase tracking-wider">Requester</th>
+                      <th className="px-4 py-4 text-left text-xs font-bold text-zinc-400 uppercase tracking-wider">Event Details</th>
+                      <th className="px-4 py-4 text-left text-xs font-bold text-zinc-400 uppercase tracking-wider">Costume Needs</th>
+                      <th className="px-4 py-4 text-left text-xs font-bold text-zinc-400 uppercase tracking-wider">Size</th>
+                      <th className="px-4 py-4 text-left text-xs font-bold text-zinc-400 uppercase tracking-wider">Status</th>
+                      <th className="px-6 py-4 text-right text-xs font-bold text-zinc-400 uppercase tracking-wider">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-50">
+                    {filteredCostumeRequests.map((request) => (
+                      <tr key={request.id} className="group hover:bg-zinc-50/50 transition-colors">
+                        <td className="px-6 py-4 text-center">
+                          <input 
+                            type="checkbox" 
+                            checked={selectedIds.includes(request.id)}
+                            onChange={() => handleSelectId(request.id)}
+                            className="rounded border-zinc-300 text-primary focus:ring-primary"
+                          />
+                        </td>
+                        <td className="px-4 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className="w-8 h-8 bg-zinc-100 rounded-full flex items-center justify-center text-xs font-bold text-zinc-600">
+                              {request.fullName.split(' ').pop()?.charAt(0)}
+                            </div>
+                            <div>
+                              <p className="text-sm font-bold text-zinc-900">{request.fullName}</p>
+                              <p className="text-xs text-zinc-500">{request.voiceSection}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-4">
+                          <p className="text-sm font-medium text-zinc-900 truncate max-w-[150px]">{request.eventName}</p>
+                          <p className="text-[10px] text-zinc-400 uppercase font-bold">{request.eventDate}</p>
+                        </td>
+                        <td className="px-4 py-4 text-sm text-zinc-600">
+                          <p className="truncate max-w-[200px]" title={request.costumeNeeds}>{request.costumeNeeds}</p>
+                          <p className="text-[10px] text-primary font-bold uppercase">{request.category}</p>
+                        </td>
+                        <td className="px-4 py-4">
+                          <span className="px-2 py-1 bg-zinc-100 text-zinc-600 rounded text-[10px] font-black uppercase">
+                            {request.preferredSize === 'Others' ? request.preferredSizeSpecify : request.preferredSize}
+                          </span>
+                        </td>
+                        <td className="px-4 py-4">
+                          <span className={cn(
+                            "px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider",
+                            request.status === 'Approved' ? "bg-green-50 text-green-600" :
+                            request.status === 'Rejected' ? "bg-red-50 text-red-600" :
+                            "bg-amber-50 text-amber-600"
+                          )}>
+                            {request.status}
+                          </span>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <div className="flex items-center justify-end gap-2">
+                            {request.status === 'Pending' && (
+                              <>
+                                <button 
+                                  onClick={() => updateCostumeRequestStatus(request.id, 'Approved')}
+                                  className="p-2 text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+                                  title="Approve"
+                                >
+                                  <CheckCircle2 className="w-5 h-5" />
+                                </button>
+                                <button 
+                                  onClick={() => updateCostumeRequestStatus(request.id, 'Rejected')}
+                                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                  title="Reject"
+                                >
+                                  <XCircle className="w-5 h-5" />
+                                </button>
+                              </>
+                            )}
+                            <button 
+                              onClick={() => deleteCostumeRequest(request.id)}
+                              className="p-2 text-zinc-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-5 h-5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredCostumeRequests.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-6 py-24 text-center">
+                          <div className="flex flex-col items-center gap-4 text-zinc-400">
+                            <Scissors className="w-12 h-12 opacity-20" />
+                            <p className="font-medium">No costume requests found</p>
+                          </div>
                         </td>
                       </tr>
                     )}
@@ -2142,6 +2727,14 @@ export default function Admin() {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-zinc-50/50">
+                      <th className="px-6 py-4 w-10">
+                        <input 
+                          type="checkbox" 
+                          className="w-4 h-4 rounded border-zinc-300 text-primary focus:ring-primary"
+                          checked={selectedIds.length === filteredMembers.length && filteredMembers.length > 0}
+                          onChange={handleSelectAll}
+                        />
+                      </th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Member</th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Voice Group</th>
                       <th className="px-6 py-4 text-xs font-bold text-zinc-500 uppercase tracking-wider">Role</th>
@@ -2151,7 +2744,18 @@ export default function Admin() {
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
                     {filteredMembers.map((m) => (
-                      <tr key={m.id} className="hover:bg-zinc-50 transition-colors group">
+                      <tr key={m.id} className={cn(
+                        "hover:bg-zinc-50 transition-colors group",
+                        selectedIds.includes(m.id) && "bg-primary/5"
+                      )}>
+                        <td className="px-6 py-4">
+                          <input 
+                            type="checkbox" 
+                            className="w-4 h-4 rounded border-zinc-300 text-primary focus:ring-primary"
+                            checked={selectedIds.includes(m.id)}
+                            onChange={() => handleSelectId(m.id)}
+                          />
+                        </td>
                         <td className="px-6 py-4">
                           <div className="flex flex-col">
                             <span className="font-bold text-zinc-900 group-hover:text-primary transition-colors">{m.fullName}</span>
@@ -2213,6 +2817,179 @@ export default function Admin() {
                     )}
                   </tbody>
                 </table>
+              ) : activeTab === 'ootd' ? (
+                <div className="p-8 space-y-12">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-2xl font-bold text-zinc-900 italic">OOTD Settings</h2>
+                      <p className="text-sm text-zinc-500 font-medium tracking-wide">Configure Outfit Of The Day requirements</p>
+                    </div>
+                    <div className="flex items-center gap-4">
+                      <div className="flex items-center gap-2 bg-zinc-100 p-1.5 rounded-2xl border border-zinc-200">
+                        <button
+                          onClick={() => setOotdData(prev => ({ ...prev, enabled: true }))}
+                          className={cn(
+                            "px-4 py-2 rounded-xl text-xs font-black uppercase transition-all",
+                            ootdData.enabled ? "bg-white text-emerald-600 shadow-sm" : "text-zinc-400"
+                          )}
+                        >
+                          Visible
+                        </button>
+                        <button
+                          onClick={() => setOotdData(prev => ({ ...prev, enabled: false }))}
+                          className={cn(
+                            "px-4 py-2 rounded-xl text-xs font-black uppercase transition-all",
+                            !ootdData.enabled ? "bg-white text-zinc-600 shadow-sm" : "text-zinc-400"
+                          )}
+                        >
+                          Hidden
+                        </button>
+                      </div>
+                      <button 
+                        onClick={handleOOTDSave}
+                        disabled={isSavingOOTD}
+                        className="px-6 py-3 bg-primary text-white font-bold rounded-2xl hover:bg-primary/90 transition-all flex items-center gap-2 shadow-lg shadow-primary/20 disabled:opacity-50"
+                      >
+                        {isSavingOOTD ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                        Save OOTD
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-12">
+                    <div className="space-y-8">
+                      <div className="flex items-center gap-3">
+                        <div className="p-3 bg-blue-50 rounded-[1.5rem]">
+                          <Users className="w-6 h-6 text-blue-600" />
+                        </div>
+                        <h3 className="text-xl font-bold text-zinc-900 italic">For Boys</h3>
+                      </div>
+                      <div className="space-y-4">
+                        <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] ml-1">Outfit Image URL or Upload</label>
+                        <div className="flex gap-2">
+                          <input 
+                            type="url"
+                            value={ootdData.boysImage}
+                            onChange={(e) => setOotdData(prev => ({ ...prev, boysImage: e.target.value }))}
+                            className="flex-1 px-6 py-4 bg-zinc-50 border border-zinc-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all font-medium text-sm"
+                            placeholder="https://example.com/boys-outfit.jpg"
+                          />
+                          {ootdData.boysImage && (
+                            <button 
+                              onClick={() => setOotdData(prev => ({ ...prev, boysImage: '' }))}
+                              className="px-4 py-2 bg-zinc-100 text-zinc-500 rounded-2xl hover:bg-zinc-200 transition-colors"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <div 
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => handleImageDrop(e, 'boys')}
+                          onClick={() => document.getElementById('boys-file-input')?.click()}
+                          className="aspect-[4/5] bg-zinc-100 rounded-3xl border-2 border-dashed border-zinc-200 flex items-center justify-center overflow-hidden hover:border-primary transition-colors cursor-pointer group relative"
+                        >
+                          <input 
+                            id="boys-file-input"
+                            type="file" 
+                            accept="image/*"
+                            onChange={(e) => handleImageFileSelect(e, 'boys')}
+                            className="hidden"
+                          />
+                          {ootdData.boysImage ? (
+                            <>
+                              <img 
+                                src={ootdData.boysImage} 
+                                alt="Boys Outfit" 
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                <p className="text-white text-xs font-bold uppercase tracking-widest">Change Image</p>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-center space-y-2 p-6">
+                              <Shirt className="w-12 h-12 text-zinc-300 mx-auto" />
+                              <p className="text-xs text-zinc-400 font-bold uppercase tracking-widest leading-relaxed">Drag & Drop or Click to Upload</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-8">
+                      <div className="flex items-center gap-3">
+                        <div className="p-3 bg-rose-50 rounded-[1.5rem]">
+                          <Users className="w-6 h-6 text-rose-600" />
+                        </div>
+                        <h3 className="text-xl font-bold text-zinc-900 italic">For Girls</h3>
+                      </div>
+                      <div className="space-y-4">
+                        <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] ml-1">Outfit Image URL or Upload</label>
+                        <div className="flex gap-2">
+                          <input 
+                            type="url"
+                            value={ootdData.girlsImage}
+                            onChange={(e) => setOotdData(prev => ({ ...prev, girlsImage: e.target.value }))}
+                            className="flex-1 px-6 py-4 bg-zinc-50 border border-zinc-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all font-medium text-sm"
+                            placeholder="https://example.com/girls-outfit.jpg"
+                          />
+                          {ootdData.girlsImage && (
+                            <button 
+                              onClick={() => setOotdData(prev => ({ ...prev, girlsImage: '' }))}
+                              className="px-4 py-2 bg-zinc-100 text-zinc-500 rounded-2xl hover:bg-zinc-200 transition-colors"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <div 
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={(e) => handleImageDrop(e, 'girls')}
+                          onClick={() => document.getElementById('girls-file-input')?.click()}
+                          className="aspect-[4/5] bg-zinc-100 rounded-3xl border-2 border-dashed border-zinc-200 flex items-center justify-center overflow-hidden hover:border-primary transition-colors cursor-pointer group relative"
+                        >
+                          <input 
+                            id="girls-file-input"
+                            type="file" 
+                            accept="image/*"
+                            onChange={(e) => handleImageFileSelect(e, 'girls')}
+                            className="hidden"
+                          />
+                          {ootdData.girlsImage ? (
+                            <>
+                              <img 
+                                src={ootdData.girlsImage} 
+                                alt="Girls Outfit" 
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                <p className="text-white text-xs font-bold uppercase tracking-widest">Change Image</p>
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-center space-y-2 p-6">
+                              <Shirt className="w-12 h-12 text-zinc-300 mx-auto" />
+                              <p className="text-xs text-zinc-400 font-bold uppercase tracking-widest leading-relaxed">Drag & Drop or Click to Upload</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 pt-6">
+                    <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-[0.2em] ml-1">Optional Description / Notes</label>
+                    <textarea 
+                      value={ootdData.description}
+                      onChange={(e) => setOotdData(prev => ({ ...prev, description: e.target.value }))}
+                      className="w-full px-6 py-4 bg-zinc-50 border border-zinc-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all font-medium min-h-[100px]"
+                      placeholder="e.g. Wear black shoes and long socks..."
+                    />
+                  </div>
+                </div>
               ) : activeTab === 'audit' ? (
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -2263,99 +3040,99 @@ export default function Admin() {
           </div>
         </div>
 
-
-        <div className="space-y-6">
-          <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-6">
-            <h3 className="text-lg font-bold text-zinc-900">
-              {activeTab === 'notifications' ? 'Absence Reason Distribution' : activeTab === 'speakup' ? 'Submission Types' : activeTab === 'logistics' ? 'Item Condition' : activeTab === 'assignments' ? 'Assignment Status' : activeTab === 'members' ? 'Role Distribution' : 'Admin Activity'}
-            </h3>
-            <div className="h-[300px] w-full min-h-[300px]">
-              <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                <BarChart 
-                  data={activeTab === 'notifications' ? statsData : activeTab === 'speakup' ? [
-                    { name: 'Feedback', count: speakUpSubmissions.filter(s => s.submissionType === 'Feedback').length },
-                    { name: 'Suggestion', count: speakUpSubmissions.filter(s => s.submissionType === 'Suggestion').length },
-                    { name: 'Concern', count: speakUpSubmissions.filter(s => s.submissionType === 'Concern').length },
-                    { name: 'Complaint', count: speakUpSubmissions.filter(s => s.submissionType === 'Complaint').length },
+        <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-8 shadow-sm space-y-6">
+          <h3 className="text-xl font-bold text-zinc-900">
+            {activeTab === 'notifications' ? 'Absence Reason Distribution' : activeTab === 'speakup' ? 'Submission Types' : activeTab === 'logistics' ? 'Item Condition' : activeTab === 'assignments' ? 'Assignment Status' : activeTab === 'members' ? 'Role Distribution' : 'Admin Activity'}
+          </h3>
+          <div className="h-[350px] w-full min-h-[350px]">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <BarChart 
+                data={activeTab === 'notifications' ? statsData : activeTab === 'speakup' ? [
+                  { name: 'Feedback', count: speakUpSubmissions.filter(s => s.submissionType === 'Feedback').length },
+                  { name: 'Suggestion', count: speakUpSubmissions.filter(s => s.submissionType === 'Suggestion').length },
+                  { name: 'Concern', count: speakUpSubmissions.filter(s => s.submissionType === 'Concern').length },
+                  { name: 'Complaint', count: speakUpSubmissions.filter(s => s.submissionType === 'Complaint').length },
+                ] : activeTab === 'logistics' ? [
+                  { name: 'Good Condition', count: logisticsEntries.filter(l => !l.isDamaged).length },
+                  { name: 'Damaged', count: logisticsEntries.filter(l => l.isDamaged).length },
+                ] : activeTab === 'members' ? [
+                  { name: 'Regular', count: members.filter(m => m.role === 'Regular').length },
+                  { name: 'Trainee', count: members.filter(m => m.role === 'Trainee').length },
+                ] : [
+                  { name: 'Status Updates', count: auditLogs.filter(l => l.action.includes('Status')).length },
+                  { name: 'Deletions', count: auditLogs.filter(l => l.action.includes('Deleted')).length },
+                  { name: 'Exports', count: auditLogs.filter(l => l.action.includes('Exported') || l.action.includes('Generated')).length },
+                ]} 
+                layout="vertical" 
+                margin={{ left: 10, right: 30 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f4f4f5" />
+                <XAxis type="number" hide />
+                <YAxis 
+                  dataKey="name" 
+                  type="category" 
+                  axisLine={false} 
+                  tickLine={false}
+                  width={150}
+                  tick={{ fontSize: 13, fontWeight: 600, fill: '#71717a' }}
+                />
+                <Tooltip 
+                  cursor={{ fill: '#f4f4f5' }}
+                  contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', backgroundColor: '#000000', color: '#f4f4f5' }}
+                />
+                <Bar dataKey="count" radius={[0, 4, 4, 0]} barSize={24}>
+                  {(activeTab === 'notifications' ? statsData : activeTab === 'speakup' ? [
+                    { name: 'Feedback', count: 0 },
+                    { name: 'Suggestion', count: 0 },
+                    { name: 'Concern', count: 0 },
+                    { name: 'Complaint', count: 0 },
                   ] : activeTab === 'logistics' ? [
-                    { name: 'Good Condition', count: logisticsEntries.filter(l => !l.isDamaged).length },
-                    { name: 'Damaged', count: logisticsEntries.filter(l => l.isDamaged).length },
+                    { name: 'Good Condition', count: 0 },
+                    { name: 'Damaged', count: 0 },
                   ] : activeTab === 'members' ? [
-                    { name: 'Regular', count: members.filter(m => m.role === 'Regular').length },
-                    { name: 'Trainee', count: members.filter(m => m.role === 'Trainee').length },
+                    { name: 'Regular', count: 0 },
+                    { name: 'Trainee', count: 0 },
                   ] : [
-                    { name: 'Status Updates', count: auditLogs.filter(l => l.action.includes('Status')).length },
-                    { name: 'Deletions', count: auditLogs.filter(l => l.action.includes('Deleted')).length },
-                    { name: 'Exports', count: auditLogs.filter(l => l.action.includes('Exported') || l.action.includes('Generated')).length },
-                  ]} 
-                  layout="vertical" 
-                  margin={{ left: -20 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f4f4f5" />
-                  <XAxis type="number" hide />
-                  <YAxis 
-                    dataKey="name" 
-                    type="category" 
-                    axisLine={false} 
-                    tickLine={false}
-                    tick={{ fontSize: 12, fontWeight: 600, fill: '#71717a' }}
-                  />
-                  <Tooltip 
-                    cursor={{ fill: '#f4f4f5' }}
-                    contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)', backgroundColor: '#000000', color: '#f4f4f5' }}
-                  />
-                  <Bar dataKey="count" radius={[0, 4, 4, 0]} barSize={20}>
-                    {(activeTab === 'notifications' ? statsData : activeTab === 'speakup' ? [
-                      { name: 'Feedback', count: 0 },
-                      { name: 'Suggestion', count: 0 },
-                      { name: 'Concern', count: 0 },
-                      { name: 'Complaint', count: 0 },
-                    ] : activeTab === 'logistics' ? [
-                      { name: 'Good Condition', count: 0 },
-                      { name: 'Damaged', count: 0 },
-                    ] : activeTab === 'members' ? [
-                      { name: 'Regular', count: 0 },
-                      { name: 'Trainee', count: 0 },
-                    ] : [
-                      { name: 'Status Updates', count: 0 },
-                      { name: 'Deletions', count: 0 },
-                      { name: 'Exports', count: 0 },
-                    ]).map((entry, index) => (
-                      <Cell 
-                        key={`cell-${index}`} 
-                        fill={activeTab === 'notifications' 
-                          ? REASON_COLORS[entry.name as keyof typeof REASON_COLORS]
-                          : activeTab === 'speakup'
-                            ? ['#1e3a8a', '#d4af37', '#3b82f6', '#f59e0b'][index % 4]
-                            : activeTab === 'logistics'
-                              ? ['#10b981', '#ef4444'][index % 2]
-                              : activeTab === 'members'
-                                ? ['#3b82f6', '#d4af37'][index % 2]
-                                : ['#6366f1', '#f43f5e', '#10b981'][index % 3]
-                        } 
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+                    { name: 'Status Updates', count: 0 },
+                    { name: 'Deletions', count: 0 },
+                    { name: 'Exports', count: 0 },
+                  ]).map((entry, index) => (
+                    <Cell 
+                      key={`cell-${index}`} 
+                      fill={activeTab === 'notifications' 
+                        ? REASON_COLORS[entry.name as keyof typeof REASON_COLORS]
+                        : activeTab === 'speakup'
+                          ? ['#1e3a8a', '#d4af37', '#3b82f6', '#f59e0b'][index % 4]
+                          : activeTab === 'logistics'
+                            ? ['#10b981', '#ef4444'][index % 2]
+                            : activeTab === 'members'
+                              ? ['#3b82f6', '#d4af37'][index % 2]
+                              : ['#6366f1', '#f43f5e', '#10b981'][index % 3]
+                      } 
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
           </div>
+        </div>
 
-          <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-6">
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-amber-50 rounded-xl">
-                <Mail className="w-4 h-4 text-amber-600" />
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+          <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-8 shadow-sm space-y-6">
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-amber-50 rounded-2xl">
+                <Mail className="w-5 h-5 text-amber-600" />
               </div>
-              <h3 className="text-lg font-bold text-zinc-900">Email Reminders</h3>
+              <h3 className="text-xl font-bold text-zinc-900">Email Reminders</h3>
             </div>
             
-            <p className="text-sm text-zinc-500 leading-relaxed">
-              Send a general reminder to all members to submit an absence notification if they plan to be away.
+            <p className="text-zinc-500 leading-relaxed font-medium">
+              Send a general reminder to all members to submit an absence notification.
             </p>
 
             <button 
               onClick={async () => {
-                const toastId = toast.loading('Sending reminders to all members...');
+                const toastId = toast.loading('Sending reminders...');
                 try {
                   const response = await fetch('/api/trigger-reminders', { method: 'POST' });
                   if (!response.ok) throw new Error('Reminder trigger failed');
@@ -2365,104 +3142,59 @@ export default function Admin() {
                   toast.error('Failed to trigger reminders', { id: toastId });
                 }
               }}
-              className="w-full py-3 bg-amber-600 text-white font-bold rounded-xl hover:bg-amber-700 transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-600/20"
+              className="w-full py-4 bg-amber-600 text-white font-bold rounded-2xl hover:bg-amber-700 transition-all flex items-center justify-center gap-3 shadow-xl shadow-amber-600/20 active:scale-[0.98]"
             >
-              <Send className="w-4 h-4" />
-              Trigger Reminders Now
+              <Send className="w-5 h-5" />
+              Trigger Now
             </button>
           </div>
 
-          <div className="bg-primary rounded-3xl p-6 text-white space-y-4 relative overflow-hidden group shadow-lg shadow-primary/20">
-            <div className="absolute -right-8 -bottom-8 w-32 h-32 bg-white/5 rounded-full group-hover:scale-150 transition-transform duration-700" />
-            <h3 className="text-lg font-bold">Quick Export</h3>
-            <p className="text-white/70 text-sm leading-relaxed">
-              Generate a detailed report of all {activeTab === 'notifications' ? 'attendance notifications' : activeTab === 'speakup' ? 'speak-up submissions' : activeTab === 'logistics' ? 'logistics entries' : activeTab === 'members' ? 'chorale members' : 'system records'} for the current month in Excel format.
-            </p>
-            <button 
-              onClick={exportExcel}
-              className="w-full py-3 bg-white text-primary font-bold rounded-xl hover:bg-zinc-100 transition-colors flex items-center justify-center gap-2"
-            >
-              <Download className="w-4 h-4" />
-              Download Report
-            </button>
+          <div className="bg-primary rounded-3xl p-8 text-white space-y-6 relative overflow-hidden group shadow-xl shadow-primary/20">
+            <div className="absolute -right-8 -bottom-8 w-40 h-40 bg-white/5 rounded-full group-hover:scale-150 transition-transform duration-700" />
+            <div className="relative space-y-4">
+              <h3 className="text-xl font-bold">Quick Export</h3>
+              <p className="text-white/80 leading-relaxed font-medium">
+                Generate a report {activeTab === 'notifications' ? 'attendance notifications' : activeTab === 'speakup' ? 'speak-up submissions' : activeTab === 'logistics' ? 'logistics entries' : activeTab === 'members' ? 'chorale members' : 'system records'}.
+              </p>
+              <button 
+                onClick={exportExcel}
+                className="w-full py-4 bg-white text-primary font-bold rounded-2xl hover:bg-zinc-100 transition-all flex items-center justify-center gap-3 active:scale-[0.98]"
+              >
+                <Download className="w-5 h-5" />
+                Download Report
+              </button>
+            </div>
           </div>
 
-          <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-6 shadow-sm space-y-6">
-            <div className="flex items-center gap-2">
-              <div className="p-2 bg-primary/10 rounded-xl">
-                <BarChart3 className="w-4 h-4 text-primary" />
+          <div className="bg-white/80 backdrop-blur-sm border border-zinc-200 rounded-3xl p-8 shadow-sm space-y-6">
+            <div className="flex items-center gap-3">
+              <div className="p-3 bg-primary/10 rounded-2xl">
+                <BarChart3 className="w-5 h-5 text-primary" />
               </div>
-              <h3 className="text-lg font-bold text-zinc-900">Custom Reports</h3>
+              <h3 className="text-xl font-bold text-zinc-900">Custom Reports</h3>
             </div>
             
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Data Type</label>
-                <div className="flex p-1 bg-zinc-100 rounded-xl">
-                  <button
-                    onClick={() => setReportType('notifications')}
-                    className={cn(
-                      "flex-1 py-2 text-xs font-bold rounded-lg transition-all",
-                      reportType === 'notifications' ? "bg-white text-primary shadow-sm" : "text-zinc-500"
-                    )}
-                  >
-                    Absence
-                  </button>
-                  <button
-                    onClick={() => setReportType('speakup')}
-                    className={cn(
-                      "flex-1 py-2 text-xs font-bold rounded-lg transition-all",
-                      reportType === 'speakup' ? "bg-white text-primary shadow-sm" : "text-zinc-500"
-                    )}
-                  >
-                    Speak-Up
-                  </button>
-                  <button
-                    onClick={() => setReportType('logistics')}
-                    className={cn(
-                      "flex-1 py-2 text-xs font-bold rounded-lg transition-all",
-                      reportType === 'logistics' ? "bg-white text-primary shadow-sm" : "text-zinc-500"
-                    )}
-                  >
-                    Logistics
-                  </button>
+            <div className="space-y-6">
+              <div className="space-y-3">
+                <div className="flex p-1.5 bg-zinc-100 rounded-2xl">
+                  <button onClick={() => setReportType('notifications')} className={cn("flex-1 py-2 text-xs font-bold rounded-xl transition-all", reportType === 'notifications' ? "bg-white text-primary shadow-sm" : "text-zinc-500")}>Absence</button>
+                  <button onClick={() => setReportType('speakup')} className={cn("flex-1 py-2 text-xs font-bold rounded-xl transition-all", reportType === 'speakup' ? "bg-white text-primary shadow-sm" : "text-zinc-500")}>Speak-Up</button>
+                  <button onClick={() => setReportType('logistics')} className={cn("flex-1 py-2 text-xs font-bold rounded-xl transition-all", reportType === 'logistics' ? "bg-white text-primary shadow-sm" : "text-zinc-500")}>Logistics</button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">Start Date</label>
-                  <input 
-                    type="date"
-                    value={reportRange.start}
-                    onChange={(e) => setReportRange(prev => ({ ...prev, start: e.target.value }))}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary/10 text-zinc-900"
-                  />
-                </div>
-                <div className="space-y-2">
-                  <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">End Date</label>
-                  <input 
-                    type="date"
-                    value={reportRange.end}
-                    onChange={(e) => setReportRange(prev => ({ ...prev, end: e.target.value }))}
-                    className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-primary/10 text-zinc-900"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-4">
+                <input type="date" value={reportRange.start} onChange={(e) => setReportRange(prev => ({ ...prev, start: e.target.value }))} className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs" />
+                <input type="date" value={reportRange.end} onChange={(e) => setReportRange(prev => ({ ...prev, end: e.target.value }))} className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs" />
               </div>
 
               <button 
                 onClick={generateCustomReport}
                 disabled={isGenerating}
-                className="w-full py-3 bg-primary text-white font-bold rounded-xl hover:bg-primary/90 transition-all flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg shadow-primary/20"
+                className="w-full py-4 bg-primary text-white font-bold rounded-2xl hover:bg-primary/90 transition-all flex items-center justify-center gap-3 disabled:opacity-50 active:scale-[0.98]"
               >
-                {isGenerating ? (
-                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                ) : (
-                  <>
-                    <Download className="w-4 h-4" />
-                    Generate Report
-                  </>
-                )}
+                <Download className="w-4 h-4" />
+                Generate
               </button>
             </div>
           </div>
@@ -2594,6 +3326,92 @@ export default function Admin() {
                   className="w-full py-4 bg-zinc-900 text-white font-bold rounded-2xl hover:bg-zinc-800 transition-all"
                 >
                   Close Details
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {viewingSpeakUp && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setViewingSpeakUp(null)}
+              className="absolute inset-0 bg-zinc-900/60 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-lg bg-white rounded-3xl p-8 shadow-2xl space-y-6 overflow-y-auto max-h-[90vh]"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-2xl font-bold text-zinc-900">Submission Details</h3>
+                <button 
+                  onClick={() => setViewingSpeakUp(null)}
+                  className="p-2 hover:bg-zinc-100 rounded-full transition-colors"
+                >
+                  <XCircle className="w-6 h-6 text-zinc-400" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Submitter Name</p>
+                  <p className="text-zinc-900 font-bold">{viewingSpeakUp.name || 'Anonymous'}</p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Submission Type</p>
+                  <span className={cn(
+                    "inline-flex px-2 py-1 rounded-lg text-xs font-bold",
+                    viewingSpeakUp.submissionType === 'Feedback' && "bg-blue-50 text-blue-700",
+                    viewingSpeakUp.submissionType === 'Suggestion' && "bg-green-50 text-green-700",
+                    viewingSpeakUp.submissionType === 'Concern' && "bg-amber-50 text-amber-700",
+                    viewingSpeakUp.submissionType === 'Complaint' && "bg-red-50 text-red-700"
+                  )}>
+                    {viewingSpeakUp.submissionType}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Urgency</p>
+                  <p className={cn(
+                    "text-zinc-900 font-bold",
+                    viewingSpeakUp.urgency === 'Urgent' ? "text-red-600" : "text-zinc-900"
+                  )}>{viewingSpeakUp.urgency}</p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Feeling</p>
+                  <div className="flex items-center gap-2">
+                    {viewingSpeakUp.feeling === 'Good' && <><Smile className="w-5 h-5 text-green-500" /> <span className="text-sm font-bold text-zinc-900">Good</span></>}
+                    {viewingSpeakUp.feeling === 'Neutral' && <><Meh className="w-5 h-5 text-zinc-400" /> <span className="text-sm font-bold text-zinc-900">Neutral</span></>}
+                    {viewingSpeakUp.feeling === 'Concerned' && <><Meh className="w-5 h-5 text-amber-500" /> <span className="text-sm font-bold text-zinc-900">Concerned</span></>}
+                    {viewingSpeakUp.feeling === 'Frustrated' && <><Frown className="w-5 h-5 text-red-500" /> <span className="text-sm font-bold text-zinc-900">Frustrated</span></>}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-6 bg-zinc-50 rounded-2xl space-y-4">
+                <div className="space-y-1">
+                  <p className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest">Message Content</p>
+                  <p className="text-zinc-900 font-medium leading-relaxed whitespace-pre-wrap">{viewingSpeakUp.message}</p>
+                </div>
+              </div>
+
+              {viewingSpeakUp.wantsResponse === 'Yes, please contact me' && (
+                <div className="p-6 bg-primary/5 border border-primary/10 rounded-2xl space-y-2">
+                  <p className="text-[10px] font-bold text-primary uppercase tracking-widest">Contact Information</p>
+                  <p className="text-zinc-900 font-medium">Please response to: <span className="font-bold">{viewingSpeakUp.contactDetails}</span></p>
+                </div>
+              )}
+
+              <div className="flex gap-3 pt-4">
+                <button 
+                  onClick={() => setViewingSpeakUp(null)}
+                  className="w-full py-4 bg-zinc-900 text-white font-bold rounded-2xl hover:bg-zinc-800 transition-all font-sans"
+                >
+                  Close Submission
                 </button>
               </div>
             </motion.div>
@@ -2790,6 +3608,120 @@ export default function Admin() {
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+
+        {showBulkCreditModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setShowBulkCreditModal(false)}
+              className="absolute inset-0 bg-zinc-900/60 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              className="relative w-full max-w-md bg-white rounded-3xl p-8 shadow-2xl space-y-6"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="p-3 bg-primary/10 rounded-2xl">
+                    <Plus className="w-6 h-6 text-primary" />
+                  </div>
+                  <div>
+                    <h3 className="text-xl font-bold text-zinc-900">Adjust Credits</h3>
+                    <p className="text-xs text-zinc-500 font-medium">Updating {selectedIds.length} members</p>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setShowBulkCreditModal(false)}
+                  className="p-2 hover:bg-zinc-100 rounded-full transition-colors"
+                >
+                  <XCircle className="w-6 h-6 text-zinc-400" />
+                </button>
+              </div>
+
+              <div className="space-y-6">
+                <div className="flex p-1 bg-zinc-100 rounded-xl">
+                  <button
+                    onClick={() => setBulkCreditMode('add')}
+                    className={cn(
+                      "flex-1 py-2 text-xs font-bold rounded-lg transition-all",
+                      bulkCreditMode === 'add' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-zinc-700"
+                    )}
+                  >
+                    Add Credits
+                  </button>
+                  <button
+                    onClick={() => setBulkCreditMode('set')}
+                    className={cn(
+                      "flex-1 py-2 text-xs font-bold rounded-lg transition-all",
+                      bulkCreditMode === 'set' ? "bg-white text-primary shadow-sm" : "text-zinc-500 hover:text-zinc-700"
+                    )}
+                  >
+                    Set Exactly
+                  </button>
+                </div>
+
+                <div className="space-y-4">
+                  <div className="space-y-2">
+                    <label className="text-xs font-bold text-zinc-500 uppercase tracking-wider">
+                      {bulkCreditMode === 'add' ? 'Increase/Decrease by' : 'Set credits to'}
+                    </label>
+                    <div className="flex items-center gap-4">
+                      <button 
+                        onClick={() => setBulkCreditAdjustment(prev => prev - 1)}
+                        className="p-3 bg-zinc-100 rounded-xl hover:bg-zinc-200 transition-colors"
+                      >
+                        <Minus className="w-5 h-5 text-zinc-600" />
+                      </button>
+                      <input 
+                        type="number"
+                        value={bulkCreditAdjustment}
+                        onChange={(e) => setBulkCreditAdjustment(Number(e.target.value))}
+                        className="flex-1 px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl text-center text-xl font-black text-primary focus:outline-none focus:ring-2 focus:ring-primary/10 focus:border-primary transition-all"
+                      />
+                      <button 
+                        onClick={() => setBulkCreditAdjustment(prev => prev + 1)}
+                        className="p-3 bg-zinc-100 rounded-xl hover:bg-zinc-200 transition-colors"
+                      >
+                        <Plus className="w-5 h-5 text-zinc-600" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100 flex items-start gap-3">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                    <p className="text-xs text-amber-800 font-medium leading-relaxed">
+                      This will {bulkCreditMode === 'add' ? `add ${bulkCreditAdjustment}` : `set credits to ${bulkCreditAdjustment}`} for all {selectedIds.length} selected members. This action cannot be easily undone.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex gap-3 pt-2">
+                  <button 
+                    onClick={() => setShowBulkCreditModal(false)}
+                    className="flex-1 py-4 bg-zinc-100 text-zinc-600 font-bold rounded-2xl hover:bg-zinc-200 transition-all"
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    onClick={handleBulkCreditUpdate}
+                    disabled={isBulkUpdatingCredits}
+                    className="flex-1 py-4 bg-primary text-white font-bold rounded-2xl hover:bg-primary/90 transition-all shadow-xl shadow-primary/20 flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    {isBulkUpdatingCredits ? (
+                      <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    ) : (
+                      <>Apply to {selectedIds.length} Members</>
+                    )}
+                  </button>
+                </div>
+              </div>
             </motion.div>
           </div>
         )}

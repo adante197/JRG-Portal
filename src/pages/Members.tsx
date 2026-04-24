@@ -16,11 +16,26 @@ export default function Members() {
   useEffect(() => {
     const q = query(collection(db, 'members'), orderBy('fullName', 'asc'));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({
+      const allData = snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data()
       })) as Member[];
-      setMembers(data);
+      
+      // Deduplicate by email just in case
+      const uniqueData: Member[] = [];
+      const seenEmails = new Set();
+      
+      allData.forEach(member => {
+        const email = member.email?.toLowerCase().trim();
+        if (email && !seenEmails.has(email)) {
+          seenEmails.add(email);
+          uniqueData.push(member);
+        } else if (!email) {
+          uniqueData.push(member);
+        }
+      });
+
+      setMembers(uniqueData);
       setLoading(false);
     });
     return () => unsubscribe();

@@ -265,6 +265,26 @@ export const bulkDeleteNotifications = async (ids: string[]) => {
   }
 };
 
+export const bulkUpdateMemberCredits = async (ids: string[], adjustment: number, mode: 'add' | 'set') => {
+  try {
+    const response = await fetch('/api/members/bulk/credits', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids, adjustment, mode })
+    });
+    
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.error || 'Failed to update member credits');
+    }
+    
+    return await response.json();
+  } catch (error) {
+    console.error('Bulk Credit Update Error:', error);
+    throw error;
+  }
+};
+
 export const deleteSpeakUp = async (id: string) => {
   const path = `speak_up_submissions/${id}`;
   try {
@@ -284,6 +304,46 @@ export const submitLogistics = async (data: any) => {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+};
+
+export const submitCostumeRequest = async (data: any) => {
+  try {
+    const response = await fetch('/api/costume-requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data })
+    });
+    
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.error || 'Failed to submit costume request');
+    }
+    
+    return await response.json();
+  } catch (error) {
+    console.error('Costume Request Error:', error);
+    throw error;
+  }
+};
+
+export const deleteCostumeRequest = async (id: string) => {
+  const path = `costume_requests/${id}`;
+  try {
+    const docRef = doc(db, 'costume_requests', id);
+    return await deleteDoc(docRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+};
+
+export const updateCostumeRequestStatus = async (id: string, status: 'Approved' | 'Rejected') => {
+  const path = `costume_requests/${id}`;
+  try {
+    const docRef = doc(db, 'costume_requests', id);
+    return await updateDoc(docRef, { status });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 };
 
@@ -333,6 +393,19 @@ export const updateAnnouncement = async (data: any) => {
   const path = 'announcements/current';
   try {
     const docRef = doc(db, 'announcements', 'current');
+    return await setDoc(docRef, {
+      ...data,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+};
+
+export const updateOOTD = async (data: any) => {
+  const path = 'settings/ootd';
+  try {
+    const docRef = doc(db, 'settings', 'ootd');
     return await setDoc(docRef, {
       ...data,
       updatedAt: serverTimestamp(),

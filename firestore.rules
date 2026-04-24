@@ -187,6 +187,42 @@ service cloud.firestore {
              data.updatedAt is timestamp;
     }
 
+    function isValidCostumeRequest(data) {
+      let requiredFields = ['requestDate', 'fullName', 'voiceSection', 'email', 'eventName', 'eventType', 'eventDate', 'venue', 'category', 'costumeNeeds', 'preferredSize', 'status', 'submittedAt'];
+      let allFields = ['requestDate', 'fullName', 'voiceSection', 'email', 'eventName', 'eventType', 'eventTypeSpecify', 'eventDate', 'venue', 'category', 'costumeNeeds', 'preferredSize', 'preferredSizeSpecify', 'accessories', 'footwear', 'additionalRequirementSpecify', 'status', 'submittedAt'];
+      
+      return hasRequiredFields(requiredFields) &&
+             hasOnlyAllowedFields(allFields) &&
+             data.requestDate is string &&
+             data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 200 &&
+             data.voiceSection is string && data.voiceSection.size() <= 100 &&
+             isValidEmail(data.email) &&
+             data.eventName is string && data.eventName.size() <= 300 &&
+             data.eventType is string && data.eventType.size() <= 100 &&
+             data.eventDate is string &&
+             data.venue is string && data.venue.size() <= 500 &&
+             data.category is string && data.category.size() <= 100 &&
+             data.costumeNeeds is string && data.costumeNeeds.size() <= 2000 &&
+             data.preferredSize is string && data.preferredSize.size() <= 100 &&
+             data.status in ['Pending', 'Approved', 'Rejected'] &&
+             data.submittedAt is timestamp &&
+             (!('eventTypeSpecify' in data) || (data.eventTypeSpecify is string && data.eventTypeSpecify.size() <= 200)) &&
+             (!('preferredSizeSpecify' in data) || (data.preferredSizeSpecify is string && data.preferredSizeSpecify.size() <= 100)) &&
+             (!('accessories' in data) || data.accessories is bool) &&
+             (!('footwear' in data) || data.footwear is bool) &&
+             (!('additionalRequirementSpecify' in data) || (data.additionalRequirementSpecify is string && data.additionalRequirementSpecify.size() <= 2000));
+    }
+
+    function isValidOOTD(data) {
+      let allFields = ['id', 'enabled', 'boysImage', 'girlsImage', 'description', 'updatedAt'];
+      return hasOnlyAllowedFields(allFields) &&
+             data.enabled is bool &&
+             data.boysImage is string &&
+             data.girlsImage is string &&
+             (!('description' in data) || data.description is string) &&
+             data.updatedAt is timestamp;
+    }
+
     // ===============================================================
     // Match Rules
     // ===============================================================
@@ -263,6 +299,24 @@ service cloud.firestore {
       allow read: if true;
       // Only admins should write, but we allow it for the universal login fallback
       allow write: if isValidAnnouncement(request.resource.data);
+    }
+
+    match /settings/{settingId} {
+      // Anyone can read settings
+      allow read: if true;
+      // Use the OOTD validator for the OOTD setting
+      allow write: if isValidOOTD(request.resource.data);
+    }
+
+    match /costume_requests/{requestId} {
+      // Anyone can submit a request
+      allow create: if isValidCostumeRequest(request.resource.data) &&
+                      request.resource.data.status == 'Pending' &&
+                      request.resource.data.submittedAt <= request.time;
+      
+      // Allow read/update/delete for anyone to support the "universal login" without real authentication.
+      // WARNING: This makes the costume requests publicly accessible.
+      allow read, update, delete: if true;
     }
 
     // Default deny

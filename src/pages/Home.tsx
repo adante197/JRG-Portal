@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ClipboardCheck, LayoutDashboard, ArrowRight, MessageSquare, Package, Users, MapPin, Clock, Calendar, Truck, Music, ChevronDown, ChevronUp } from 'lucide-react';
+import { ClipboardCheck, LayoutDashboard, ArrowRight, MessageSquare, Package, Users, MapPin, Clock, Calendar, Truck, Music, ChevronDown, ChevronUp, Scissors } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { onSnapshot, doc } from 'firebase/firestore';
 import { format, parse } from 'date-fns';
@@ -398,6 +398,32 @@ export default function Home() {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.8 }}
+        >
+          <Link 
+            to="/costume-request"
+            className="group h-full block p-8 bg-white/80 backdrop-blur-sm border border-zinc-100 rounded-3xl shadow-sm hover:shadow-xl hover:border-primary transition-all duration-300 relative overflow-hidden"
+          >
+            <div className="absolute -right-4 -top-4 w-32 h-32 bg-zinc-50/50 rounded-full group-hover:bg-primary/5 transition-colors" />
+            <div className="relative z-10 space-y-4">
+              <div className="p-4 bg-primary rounded-2xl w-fit group-hover:scale-110 transition-transform">
+                <Scissors className="w-8 h-8 text-white" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-2xl font-bold text-zinc-900 flex items-center gap-2">
+                  Costume Request
+                  <ArrowRight className="w-5 h-5 opacity-0 group-hover:opacity-100 -translate-x-2 group-hover:translate-x-0 transition-all text-primary" />
+                </h2>
+                <p className="text-zinc-500 font-medium">Request costume or uniform coordination</p>
+              </div>
+            </div>
+          </Link>
+        </motion.div>
+
+        <motion.div
+          whileHover={{ y: -8 }}
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.6, delay: 0.9 }}
         >
           <Link 
             to="/admin"

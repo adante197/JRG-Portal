@@ -74,6 +74,15 @@ export interface Announcement {
   updatedAt: any; // Firestore Timestamp
 }
 
+export interface OOTDConfig {
+  id: string;
+  enabled: boolean;
+  boysImage: string;
+  girlsImage: string;
+  description?: string;
+  updatedAt: any; // Firestore Timestamp
+}
+
 export interface Member {
   id: string;
   fullName: string;
@@ -82,4 +91,30 @@ export interface Member {
   role: 'Trainee' | 'Regular';
   leaveCredits: number;
   lastCreditUpdate?: any; // Firestore Timestamp
+}
+
+export interface CostumeRequest {
+  id: string;
+  requestDate: string; // ISO 8601
+  fullName: string;
+  voiceSection: 'Soprano' | 'Alto' | 'Tenor' | 'Bass' | 'Conductor';
+  email: string;
+  
+  eventName: string;
+  eventType: 'Concert' | 'Mass Service' | 'Performance/Gig' | 'Others';
+  eventTypeSpecify?: string;
+  eventDate: string; // ISO 8601
+  venue: string;
+  
+  category: 'Uniform' | 'Costume';
+  costumeNeeds: string;
+  preferredSize: 'XS' | 'S' | 'M' | 'L' | 'XL' | 'Others';
+  preferredSizeSpecify?: string;
+  
+  accessories: boolean;
+  footwear: boolean;
+  additionalRequirementSpecify: string;
+  
+  status: 'Pending' | 'Approved' | 'Rejected';
+  submittedAt: string; // ISO 8601
 }

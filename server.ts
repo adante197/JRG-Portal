@@ -206,7 +206,10 @@ async function startServer() {
             subject: `Reminder: Upcoming Absence Tomorrow`,
             html: `
               <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
-                <h2 style="color: #1a1a1a;">Absence Reminder</h2>
+                <div style="text-align: center; margin-bottom: 20px;">
+                  <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+                </div>
+                <h2 style="color: #1a1a1a; text-align: center;">Absence Reminder</h2>
                 <p>Hello <strong>${data.fullName}</strong>,</p>
                 <p>This is a friendly reminder that you have a registered absence for tomorrow, <strong>${data.dateOfAbsence}</strong>.</p>
                 
@@ -219,9 +222,14 @@ async function startServer() {
                 
                 <p>Thank you.</p>
                 <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-                <p style="font-size: 12px; color: #666;">This is an automated reminder from JRGVC Member Portal.</p>
+                <p style="font-size: 12px; color: #666; text-align: center;">This is an automated reminder from JRGVC Member Portal.</p>
               </div>
             `,
+            attachments: [{
+              filename: 'logo.png',
+              path: path.join(process.cwd(), 'public', 'logo.png'),
+              cid: 'logo'
+            }]
           });
 
           // Mark as sent
@@ -256,6 +264,7 @@ async function startServer() {
       const snap = await getDocs(collection(db, 'members'));
       const existingEmails = new Set();
       const duplicatesToDelete: any[] = [];
+      const totalCount = snap.size;
       
       snap.docs.forEach(doc => {
         const data = doc.data();
@@ -277,7 +286,7 @@ async function startServer() {
         console.log("[Members] Cleanup complete.");
       }
 
-      if (existingEmails.size === 0) {
+      if (totalCount === 0) {
         console.log("[Members] No members found. Initializing member list...");
         const membersData = [
           // SOPRANO
@@ -430,12 +439,13 @@ async function startServer() {
 
       const memberDoc = memberSnap.docs[0];
       const memberData = memberDoc.data();
+      const isLeaveCreditUsage = data.reasonForAbsence === 'Monthly Leave Credits';
 
-      if ((memberData.leaveCredits || 0) <= 0) {
+      if (isLeaveCreditUsage && (memberData.leaveCredits || 0) <= 0) {
         return res.status(403).json({ error: "You have no remaining leave credits." });
       }
 
-      // Deduct credit and add notification atomically using Client SDK
+      // Deduct credit (if applicable) and add notification atomically using Client SDK
       const notificationData = {
         ...data,
         createdAt: serverTimestamp(),
@@ -444,9 +454,11 @@ async function startServer() {
 
       let newDocId = "";
       await runTransaction(db, async (transaction: any) => {
-        transaction.update(memberDoc.ref, {
-          leaveCredits: memberData.leaveCredits - 1
-        });
+        if (isLeaveCreditUsage) {
+          transaction.update(memberDoc.ref, {
+            leaveCredits: memberData.leaveCredits - 1
+          });
+        }
         const newNotificationRef = doc(collection(db, 'notifications'));
         newDocId = newNotificationRef.id;
         transaction.set(newNotificationRef, notificationData);
@@ -467,8 +479,11 @@ async function startServer() {
           to: recipients,
           subject: `New Absence Notification: ${data.fullName}`,
           html: `
-            <div style="font-family: sans-serif; padding: 20px; color: #333;">
-              <h2 style="color: #1a1a1a;">New Absence Notification</h2>
+            <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+              <div style="text-align: center; margin-bottom: 20px;">
+                <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+              </div>
+              <h2 style="color: #1a1a1a; text-align: center;">New Absence Notification</h2>
               <p><strong>Name:</strong> ${data.fullName}</p>
               <p><strong>Email:</strong> ${data.email}</p>
               <p><strong>Voice/Section:</strong> ${data.voiceSection || 'N/A'}</p>
@@ -476,15 +491,78 @@ async function startServer() {
               <p><strong>Event to Miss:</strong> ${data.eventToMiss}</p>
               <p><strong>Reason:</strong> ${data.reasonForAbsence || 'N/A'}</p>
               <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-              <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+              <p style="font-size: 12px; color: #666; text-align: center;">Sent from JRGVC Member Portal</p>
             </div>
           `,
+          attachments: [{
+            filename: 'logo.png',
+            path: path.join(process.cwd(), 'public', 'logo.png'),
+            cid: 'logo'
+          }]
         });
       }
       
       res.json({ success: true, id: newDocId });
     } catch (error: any) {
       console.error("Submission Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+  
+  // API route for costume requests
+  app.post("/api/costume-requests", async (req, res) => {
+    console.log("[API] Received costume request submission");
+    const { data } = req.body;
+    if (!data) return res.status(400).json({ error: "Data is required" });
+    
+    try {
+      // Add to Firestore using Admin SDK for server-side security/atomicity if needed
+      // Actually using client-side SDK initialized on server is fine here as configured
+      const collectionRef = collection(db, 'costume_requests');
+      const docRef = await addDoc(collectionRef, {
+        ...data,
+        submittedAt: serverTimestamp(),
+        status: 'Pending'
+      });
+      
+      // Send confirmation email to user
+      if (data.email && smtpConfigured) {
+        await transporter.sendMail({
+          from: `"JRGVC Costume Committee" <${process.env.SMTP_USER}>`,
+          to: data.email,
+          subject: `Choir Costume Request - ${data.fullName}`,
+          html: `
+            <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+              <div style="text-align: center; margin-bottom: 20px;">
+                <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+              </div>
+              <p>Dear <strong>${data.fullName}</strong>,</p>
+              <p>Thank you for submitting your Choir Costume Request Form.</p>
+              <p>We have successfully received your submission, and it is now in line for review by the Costume Committee. Our team will carefully assess the details to ensure proper coordination for your assigned costume requirements.</p>
+              <p>Once the review process is complete, you will receive an update regarding approval status, fitting schedules, and any further instructions if needed.</p>
+              <p>If you have any urgent updates or corrections to your submission, please do not hesitate to reach out to the committee.</p>
+              <p>We appreciate your cooperation and attention to detail in helping us maintain a well-prepared and unified choir presentation.</p>
+              <p>Warm regards,<br>Jose R. Gullas Visayas Chorale Costume Committee</p>
+              <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
+              <div style="font-size: 11px; color: #888;">
+                <p><strong>Submission Summary:</strong></p>
+                <p>Event: ${data.eventName} (${data.eventDate})</p>
+                <p>Category: ${data.category}</p>
+                <p>Size: ${data.preferredSize === 'Others' ? data.preferredSizeSpecify : data.preferredSize}</p>
+              </div>
+            </div>
+          `,
+          attachments: [{
+            filename: 'logo.png',
+            path: path.join(process.cwd(), 'public', 'logo.png'),
+            cid: 'logo'
+          }]
+        });
+      }
+      
+      res.json({ success: true, id: docRef.id });
+    } catch (error: any) {
+      console.error("Costume Request Error:", error);
       res.status(500).json({ error: error.message });
     }
   });
@@ -524,7 +602,10 @@ async function startServer() {
               subject: `Absence Request ${isApproved ? "Approved" : "Denied"}`,
               html: `
                 <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
-                  <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+                  <div style="text-align: center; margin-bottom: 20px;">
+                    <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+                  </div>
+                  <h2 style="color: #1a1a1a; text-align: center;">Absence Request Update</h2>
                   <p>Hello <strong>${data.fullName}</strong>,</p>
                   <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${status.toLowerCase()}</strong>.</p>
                   
@@ -537,9 +618,14 @@ async function startServer() {
                   
                   <p>Thank you.</p>
                   <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-                  <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+                  <p style="font-size: 12px; color: #666; text-align: center;">This is an automated notification from JRGVC Member Portal.</p>
                 </div>
               `,
+              attachments: [{
+                filename: 'logo.png',
+                path: path.join(process.cwd(), 'public', 'logo.png'),
+                cid: 'logo'
+              }]
             });
           }
           return { id, success: true };
@@ -608,7 +694,10 @@ async function startServer() {
           subject: `Absence Request ${isApproved ? "Approved" : "Denied"}`,
           html: `
             <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
-              <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+              <div style="text-align: center; margin-bottom: 20px;">
+                <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+              </div>
+              <h2 style="color: #1a1a1a; text-align: center;">Absence Request Update</h2>
               <p>Hello <strong>${data.fullName}</strong>,</p>
               <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${status.toLowerCase()}</strong>.</p>
               
@@ -621,15 +710,90 @@ async function startServer() {
               
               <p>Thank you.</p>
               <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-              <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+              <p style="font-size: 12px; color: #666; text-align: center;">This is an automated notification from JRGVC Member Portal.</p>
             </div>
           `,
+          attachments: [{
+            filename: 'logo.png',
+            path: path.join(process.cwd(), 'public', 'logo.png'),
+            cid: 'logo'
+          }]
         });
       }
       
       res.json({ success: true });
     } catch (error: any) {
       console.error("Update Error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API route for bulk updating member credits
+  app.patch("/api/members/bulk/credits", async (req, res) => {
+    console.log("[API] Received bulk member credit adjustment");
+    const { ids, adjustment, mode } = req.body; // mode: 'add' or 'set'
+    
+    if (!ids || !Array.isArray(ids)) return res.status(400).json({ error: "Member IDs array is required" });
+    if (adjustment === undefined) return res.status(400).json({ error: "Adjustment value is required" });
+
+    if (!db) return res.status(500).json({ error: "Database not initialized" });
+
+    try {
+      const batch = writeBatch(db);
+      const results = await Promise.all(ids.map(async (id) => {
+        try {
+          const docRef = doc(db, 'members', id);
+          if (mode === 'set') {
+            batch.update(docRef, { 
+              leaveCredits: Number(adjustment),
+              lastCreditUpdate: serverTimestamp() 
+            });
+          } else {
+            // For 'add', we need current value, so transaction or individual updates are better
+            // but for simplicity in bulk, we can do it via transaction if count is small
+            // however, batch is faster for 'set'. 
+            // Let's use a transaction for 'add' to ensure correctness
+            return { id, needsTransaction: true };
+          }
+          return { id, success: true };
+        } catch (err: any) {
+          return { id, success: false, error: err.message };
+        }
+      }));
+
+      // Filter those that need transaction (mode === 'add')
+      const toUpdateWithTransaction = results.filter(r => r.needsTransaction);
+      
+      if (toUpdateWithTransaction.length > 0) {
+        await runTransaction(db, async (transaction) => {
+          // Perform all reads first
+          const snaps = [];
+          for (const item of toUpdateWithTransaction) {
+            const docRef = doc(db, 'members', item.id);
+            snaps.push(await transaction.get(docRef));
+          }
+          
+          // Perform all writes second
+          for (const docSnap of snaps) {
+            if (docSnap.exists()) {
+              const currentCredits = docSnap.data().leaveCredits || 0;
+              transaction.update(docSnap.ref, { 
+                leaveCredits: currentCredits + Number(adjustment),
+                lastCreditUpdate: serverTimestamp()
+              });
+            }
+          }
+        });
+      }
+
+      // Commit the batch if we had 'set' operations
+      if (mode === 'set') {
+        await batch.commit();
+      }
+
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Bulk Credit Update Error:", error);
       res.status(500).json({ error: error.message });
     }
   });
@@ -654,9 +818,21 @@ async function startServer() {
         return res.status(404).json({ error: "Member not found" });
       }
 
+      const emailLower = email?.toLowerCase().trim();
+      
+      // Check if email already exists for ANOTHER member
+      if (emailLower) {
+        const existing = await getDocs(query(collection(db, 'members'), where('email', '==', emailLower)));
+        const otherMember = existing.docs.find(d => d.id !== id);
+        if (otherMember) {
+          console.warn(`[API] Member with email ${emailLower} already exists (id: ${otherMember.id})`);
+          return res.status(400).json({ error: "A member with this email already exists" });
+        }
+      }
+
       const updateData: any = {};
       if (fullName !== undefined) updateData.fullName = fullName;
-      if (email !== undefined) updateData.email = email?.toLowerCase().trim();
+      if (emailLower !== undefined) updateData.email = emailLower;
       if (voiceGroup !== undefined) updateData.voiceGroup = voiceGroup;
       if (role !== undefined) updateData.role = role;
       if (leaveCredits !== undefined) updateData.leaveCredits = Number(leaveCredits);
@@ -793,7 +969,10 @@ async function startServer() {
             subject: `Reminder: Absence Notification`,
             html: `
               <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
-                <h2 style="color: #1a1a1a;">Absence Notification Reminder</h2>
+                <div style="text-align: center; margin-bottom: 20px;">
+                  <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+                </div>
+                <h2 style="color: #1a1a1a; text-align: center;">Absence Notification Reminder</h2>
                 <p>Hello,</p>
                 <p style="font-size: 16px; line-height: 1.5;">
                   <strong>Reminder: Please don’t forget to submit a notification if you are going to be absent.</strong>
@@ -802,9 +981,14 @@ async function startServer() {
                 <p>You can submit your notification through the member portal.</p>
                 <p>Thank you.</p>
                 <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-                <p style="font-size: 12px; color: #666;">This is an automated reminder from JRGVC Member Portal.</p>
+                <p style="font-size: 12px; color: #666; text-align: center;">This is an automated reminder from JRGVC Member Portal.</p>
               </div>
             `,
+            attachments: [{
+              filename: 'logo.png',
+              path: path.join(process.cwd(), 'public', 'logo.png'),
+              cid: 'logo'
+            }]
           });
           sentCount++;
         } catch (mailError: any) {
@@ -869,8 +1053,11 @@ async function startServer() {
     if (type === "absence") {
       subject = `New Absence Notification: ${data.fullName}`;
       html = `
-        <div style="font-family: sans-serif; padding: 20px; color: #333;">
-          <h2 style="color: #1a1a1a;">New Absence Notification</h2>
+        <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+          <div style="text-align: center; margin-bottom: 20px;">
+            <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+          </div>
+          <h2 style="color: #1a1a1a; text-align: center;">New Absence Notification</h2>
           <p><strong>Submitted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Name:</strong> ${data.fullName}</p>
           <p><strong>Email:</strong> ${data.email}</p>
@@ -879,14 +1066,17 @@ async function startServer() {
           <p><strong>Event to Miss:</strong> ${data.eventToMiss}</p>
           <p><strong>Reason:</strong> ${data.reasonForAbsence || 'N/A'}</p>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+          <p style="font-size: 12px; color: #666; text-align: center;">Sent from JRGVC Member Portal</p>
         </div>
       `;
     } else if (type === "speakup") {
       subject = `New Speak-Up Space Submission: ${data.submissionType}`;
       html = `
-        <div style="font-family: sans-serif; padding: 20px; color: #333;">
-          <h2 style="color: #1a1a1a;">New Speak-Up Submission</h2>
+        <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+          <div style="text-align: center; margin-bottom: 20px;">
+            <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+          </div>
+          <h2 style="color: #1a1a1a; text-align: center;">New Speak-Up Submission</h2>
           <p><strong>Submitted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Type:</strong> ${data.submissionType}</p>
           <p><strong>Urgency:</strong> ${data.urgency}</p>
@@ -896,35 +1086,41 @@ async function startServer() {
           <p><strong>Wants Response:</strong> ${data.wantsResponse}</p>
           ${data.contactDetails ? `<p><strong>Contact Details:</strong> ${data.contactDetails}</p>` : ''}
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+          <p style="font-size: 12px; color: #666; text-align: center;">Sent from JRGVC Member Portal</p>
         </div>
       `;
     } else if (type === "deletion") {
       subject = `Log Deleted: ${data.itemType}`;
       html = `
-        <div style="font-family: sans-serif; padding: 20px; color: #333;">
-          <h2 style="color: #d32f2f;">Log Deletion Notification</h2>
+        <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+          <div style="text-align: center; margin-bottom: 20px;">
+            <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+          </div>
+          <h2 style="color: #d32f2f; text-align: center;">Log Deletion Notification</h2>
           <p><strong>Item Type:</strong> ${data.itemType}</p>
           <p><strong>Item ID:</strong> ${data.itemId}</p>
           <p><strong>Deleted At:</strong> ${formatPhDateTime()}</p>
           <p><strong>Item Details:</strong></p>
           <pre style="background: #f5f5f5; padding: 10px; border-radius: 5px;">${JSON.stringify(data.itemData, null, 2)}</pre>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+          <p style="font-size: 12px; color: #666; text-align: center;">Sent from JRGVC Member Portal</p>
         </div>
       `;
     } else if (type === "login") {
       subject = `Admin Logged In: ${data.email}`;
       html = `
-        <div style="font-family: sans-serif; padding: 20px; color: #333;">
-          <h2 style="color: #1a1a1a;">Admin Login Notification</h2>
+        <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
+          <div style="text-align: center; margin-bottom: 20px;">
+            <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+          </div>
+          <h2 style="color: #1a1a1a; text-align: center;">Admin Login Notification</h2>
           <p><strong>Admin Email:</strong> ${data.email}</p>
           <p><strong>Login Time:</strong> ${formatPhDateTime(data.timestamp)}</p>
           <p style="background: #e8f5e9; padding: 10px; border-radius: 5px; color: #2e7d32;">
             <strong>Status:</strong> An administrator has successfully logged in and verified their identity.
           </p>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #666;">Sent from JRGVC Member Portal</p>
+          <p style="font-size: 12px; color: #666; text-align: center;">Sent from JRGVC Member Portal</p>
         </div>
       `;
     }
@@ -935,6 +1131,11 @@ async function startServer() {
         to: recipients,
         subject,
         html,
+        attachments: [{
+          filename: 'logo.png',
+          path: path.join(process.cwd(), 'public', 'logo.png'),
+          cid: 'logo'
+        }]
       });
       console.log(`[API] Email sent successfully: ${info.messageId}`);
       res.json({ success: true, messageId: info.messageId });
@@ -968,7 +1169,10 @@ async function startServer() {
       
       html = `
         <div style="font-family: sans-serif; padding: 20px; color: #333; max-width: 600px; margin: 0 auto; border: 1px solid #eee; border-radius: 12px;">
-          <h2 style="color: #1a1a1a;">Absence Request Update</h2>
+          <div style="text-align: center; margin-bottom: 20px;">
+            <img src="cid:logo" alt="JRGVC Logo" style="width: 100px; height: auto;" />
+          </div>
+          <h2 style="color: #1a1a1a; text-align: center;">Absence Request Update</h2>
           <p>Hello <strong>${data.fullName}</strong>,</p>
           <p>Your absence request for <strong>${data.eventToMiss}</strong> on <strong>${data.dateOfAbsence}</strong> has been <strong>${data.status.toLowerCase()}</strong>.</p>
           
@@ -981,7 +1185,7 @@ async function startServer() {
           
           <p>Thank you.</p>
           <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #666;">This is an automated notification from JRGVC Member Portal.</p>
+          <p style="font-size: 12px; color: #666; text-align: center;">This is an automated notification from JRGVC Member Portal.</p>
         </div>
       `;
     }
@@ -992,6 +1196,11 @@ async function startServer() {
         to: data.email,
         subject,
         html,
+        attachments: [{
+          filename: 'logo.png',
+          path: path.join(process.cwd(), 'public', 'logo.png'),
+          cid: 'logo'
+        }]
       });
       console.log(`[API] User email sent successfully: ${info.messageId}`);
       res.json({ success: true, messageId: info.messageId });
